@@ -1,0 +1,675 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ShortsFactory — Free Local OpusClip Alternative</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { background-color: #09090b; color: #f4f4f5; }
+    .glass { background: rgba(24, 24, 27, 0.85); backdrop-filter: blur(12px); border: 1px solid rgba(63, 63, 70, 0.6); }
+    .aspect-9-16 { aspect-ratio: 9 / 16; }
+  </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-violet-500/30">
+  <!-- Navbar -->
+  <header class="sticky top-0 z-30 border-b border-zinc-800 bg-zinc-950/90 backdrop-blur">
+    <div class="mx-auto flex max-w-7xl items-center justify-between px-4 py-3 sm:px-6">
+      <div class="flex items-center gap-3">
+        <div class="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-violet-500 to-fuchsia-600 font-bold text-white shadow-lg shadow-violet-500/20">
+          SF
+        </div>
+        <div>
+          <h1 class="text-lg font-bold tracking-tight text-white">ShortsFactory</h1>
+          <p class="text-xs text-zinc-400">Local AI Shorts Extractor + Buffer Publisher</p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-3">
+        <span id="healthBadge" class="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-zinc-800 bg-zinc-900 px-3 py-1 text-xs text-zinc-300">
+          <span class="h-2 w-2 rounded-full bg-zinc-500"></span> Checking tools...
+        </span>
+        <select id="historySelect" onchange="loadSelectedJob(this.value)" class="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-200 focus:border-violet-500 focus:outline-none">
+          <option value="">Recent Jobs...</option>
+        </select>
+        <button onclick="openSettings()" class="rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 transition">
+          Settings
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="mx-auto max-w-7xl px-4 py-8 sm:px-6">
+    <!-- Input Hero -->
+    <section class="glass rounded-2xl p-6 shadow-xl">
+      <form id="createJobForm" onsubmit="submitJob(event)" class="space-y-4">
+        <div class="flex flex-col gap-3 sm:flex-row">
+          <input
+            id="youtubeUrl"
+            type="url"
+            required
+            placeholder="Paste a public YouTube video URL (e.g. https://www.youtube.com/watch?v=...)"
+            class="flex-1 rounded-xl border border-zinc-700 bg-zinc-900/90 px-4 py-3 text-sm text-white placeholder-zinc-500 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500"
+          />
+          <button
+            id="submitBtn"
+            type="submit"
+            class="rounded-xl bg-gradient-to-r from-violet-600 to-fuchsia-600 px-6 py-3 text-sm font-semibold text-white shadow-lg shadow-violet-600/25 hover:from-violet-500 hover:to-fuchsia-500 disabled:opacity-50 transition"
+          >
+            Extract Viral Shorts
+          </button>
+        </div>
+
+        <div class="grid grid-cols-2 gap-3 sm:grid-cols-5">
+          <div>
+            <label class="mb-1 block text-xs text-zinc-400">Clips to Extract</label>
+            <select id="numClips" class="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-200">
+              <option value="3">Top 3 Clips</option>
+              <option value="5" selected>Top 5 Clips</option>
+              <option value="8">Top 8 Clips</option>
+              <option value="10">Top 10 Clips</option>
+            </select>
+          </div>
+          <div>
+            <label class="mb-1 block text-xs text-zinc-400">Clip Length</label>
+            <select id="durationPreset" class="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-200">
+              <option value="15-45">15s – 45s (Punchy)</option>
+              <option value="20-60" selected>20s – 60s (Standard)</option>
+              <option value="30-90">30s – 90s (Deep Dive)</option>
+            </select>
+          </div>
+          <div>
+            <label class="mb-1 block text-xs text-zinc-400">9:16 Framing</label>
+            <select id="framingMode" class="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-200">
+              <option value="crop" selected>Center Crop (Talking Head)</option>
+              <option value="blur">Blurred BG (Screen/Wide)</option>
+            </select>
+          </div>
+          <div>
+            <label class="mb-1 block text-xs text-zinc-400">Burn-in Captions</label>
+            <select id="burnCaptions" class="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-200">
+              <option value="true" selected>On (Opus Style)</option>
+              <option value="false">Off</option>
+            </select>
+          </div>
+          <div class="col-span-2 sm:col-span-1">
+            <label class="mb-1 block text-xs text-zinc-400">Topic Focus (Optional)</label>
+            <input id="topicFocus" type="text" placeholder="e.g. AI tips, funny" class="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-200 placeholder-zinc-500" />
+          </div>
+        </div>
+      </form>
+
+      <!-- Progress Section -->
+      <div id="progressBox" class="mt-5 hidden rounded-xl border border-zinc-800 bg-zinc-900/70 p-4">
+        <div class="flex items-center justify-between text-xs">
+          <span id="progressStep" class="font-medium text-violet-300">Starting...</span>
+          <span id="progressPct" class="text-zinc-400">0%</span>
+        </div>
+        <div class="mt-2 h-2 w-full overflow-hidden rounded-full bg-zinc-800">
+          <div id="progressBar" class="h-full rounded-full bg-gradient-to-r from-violet-500 to-fuchsia-500 transition-all duration-300" style="width: 0%"></div>
+        </div>
+        <p id="progressError" class="mt-2 hidden text-xs text-rose-400"></p>
+      </div>
+    </section>
+
+    <!-- Results Section -->
+    <section id="resultsSection" class="mt-8 hidden space-y-6">
+      <div class="flex flex-col justify-between gap-4 rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5 sm:flex-row sm:items-center">
+        <div>
+          <div class="flex items-center gap-2">
+            <h2 id="videoTitle" class="text-lg font-bold text-white"></h2>
+            <span id="analysisBadge" class="rounded-full bg-violet-500/15 px-2.5 py-0.5 text-[11px] font-medium text-violet-300 border border-violet-500/30"></span>
+          </div>
+          <p id="videoSummary" class="mt-1 text-sm text-zinc-400"></p>
+        </div>
+        <button onclick="loadBufferChannels(true)" class="shrink-0 rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800">
+          Refresh Buffer Channels
+        </button>
+      </div>
+
+      <div id="clipsGrid" class="space-y-6"></div>
+    </section>
+  </main>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+    <div class="glass w-full max-w-lg rounded-2xl p-6 shadow-2xl">
+      <div class="flex items-center justify-between border-b border-zinc-800 pb-3">
+        <h3 class="text-base font-semibold text-white">API & Hosting Settings</h3>
+        <button onclick="closeSettings()" class="text-zinc-400 hover:text-white text-sm">Close</button>
+      </div>
+
+      <div class="mt-4 space-y-4 text-sm max-h-[70vh] overflow-y-auto pr-1">
+        <div>
+          <label class="mb-1 block text-xs text-zinc-300">Clip Analyzer Engine</label>
+          <select id="cfgAiProvider" onchange="toggleProviderFields()" class="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white">
+            <option value="heuristic">Smart Heatmap + Transcript (Free, Zero API Key)</option>
+            <option value="groq">Groq Free Tier (Llama 3.3 70B — Fast Cloud AI)</option>
+            <option value="ollama">Ollama Local LLM (100% Free & Offline on Mac)</option>
+            <option value="gemini">Google Gemini (Free Tier)</option>
+          </select>
+        </div>
+
+        <div id="groqFields" class="hidden space-y-3 rounded-xl border border-zinc-800 bg-zinc-900/50 p-3">
+          <div>
+            <label class="mb-1 flex items-center justify-between text-xs text-zinc-300">
+              <span>Groq API Key (Free Tier)</span>
+              <a href="https://console.groq.com/keys" target="_blank" class="text-violet-400 hover:underline">Get Free Key</a>
+            </label>
+            <input id="cfgGroqKey" type="password" placeholder="Leave blank to keep existing key" class="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white" />
+            <p id="cfgGroqStatus" class="mt-1 text-[11px] text-zinc-500"></p>
+          </div>
+          <div>
+            <label class="mb-1 block text-xs text-zinc-300">Groq Model</label>
+            <select id="cfgGroqModel" class="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white">
+              <option value="llama-3.3-70b-versatile">llama-3.3-70b-versatile (Recommended)</option>
+              <option value="llama-3.1-8b-instant">llama-3.1-8b-instant (Ultra Fast)</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="ollamaFields" class="hidden grid grid-cols-2 gap-3 rounded-xl border border-zinc-800 bg-zinc-900/50 p-3">
+          <div>
+            <label class="mb-1 block text-xs text-zinc-400">Ollama URL</label>
+            <input id="cfgOllamaUrl" type="text" placeholder="http://localhost:11434" class="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white" />
+          </div>
+          <div>
+            <label class="mb-1 block text-xs text-zinc-400">Ollama Model</label>
+            <input id="cfgOllamaModel" type="text" placeholder="llama3.1:8b" class="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white" />
+          </div>
+        </div>
+
+        <div id="geminiFields" class="hidden space-y-3 rounded-xl border border-zinc-800 bg-zinc-900/50 p-3">
+          <div>
+            <label class="mb-1 flex items-center justify-between text-xs text-zinc-300">
+              <span>Google Gemini API Key (Free Tier)</span>
+              <a href="https://aistudio.google.com/apikey" target="_blank" class="text-violet-400 hover:underline">Get Free Key</a>
+            </label>
+            <input id="cfgGeminiKey" type="password" placeholder="Leave blank to keep existing key" class="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white" />
+            <p id="cfgGeminiStatus" class="mt-1 text-[11px] text-zinc-500"></p>
+          </div>
+
+          <div>
+            <label class="mb-1 block text-xs text-zinc-300">Gemini Model</label>
+            <select id="cfgGeminiModel" class="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white">
+              <option value="gemini-3.8-flash">gemini-3.8-flash (Recommended Free Tier)</option>
+              <option value="gemini-3.8-pro">gemini-3.8-pro</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="border-t border-zinc-800 pt-3">
+          <label class="mb-1 flex items-center justify-between text-xs text-zinc-300">
+            <span>Buffer API Key (Free Tier: 3 channels, 10 queued/ch)</span>
+            <a href="https://buffer.com" target="_blank" class="text-violet-400 hover:underline">Buffer</a>
+          </label>
+          <input id="cfgBufferKey" type="password" placeholder="Leave blank to keep existing key" class="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white" />
+          <p id="cfgBufferStatus" class="mt-1 text-[11px] text-zinc-500"></p>
+        </div>
+
+        <div class="border-t border-zinc-800 pt-3">
+          <label class="mb-1 block text-xs text-zinc-300">Public Video Host (Required by Buffer API)</label>
+          <select id="cfgVideoHost" onchange="toggleCloudinaryFields()" class="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white">
+            <option value="catbox">Catbox.moe (Zero-Config Free Host)</option>
+            <option value="cloudinary">Cloudinary Free Tier (Recommended for Scheduled Posts)</option>
+          </select>
+        </div>
+
+        <div id="cloudinaryFields" class="hidden grid grid-cols-2 gap-3">
+          <div>
+            <label class="mb-1 block text-xs text-zinc-400">Cloudinary Cloud Name</label>
+            <input id="cfgCloudName" type="text" placeholder="e.g. dxyz123" class="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white" />
+          </div>
+          <div>
+            <label class="mb-1 block text-xs text-zinc-400">Unsigned Upload Preset</label>
+            <input id="cfgUploadPreset" type="text" placeholder="e.g. shorts_unsigned" class="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white" />
+          </div>
+        </div>
+
+        <div class="border-t border-zinc-800 pt-3 space-y-3">
+          <label class="flex items-center justify-between gap-3 cursor-pointer">
+            <div>
+              <span class="block text-xs text-zinc-200">Auto-delete long source video after rendering</span>
+              <span class="block text-[11px] text-zinc-500">Keeps your rendered shorts & captions, frees disk space</span>
+            </div>
+            <input id="cfgDeleteSource" type="checkbox" class="h-4 w-4 accent-violet-500" />
+          </label>
+
+          <div class="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-900/60 px-3 py-2.5">
+            <div>
+              <span class="block text-xs text-zinc-300">Download Cache</span>
+              <span id="cacheSizeText" class="block text-[11px] text-zinc-500">Calculating...</span>
+            </div>
+            <button type="button" onclick="clearDownloadCache()" class="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20">
+              Clear Cache
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="mt-6 flex justify-end gap-2">
+        <button onclick="closeSettings()" class="rounded-lg border border-zinc-700 px-4 py-2 text-xs text-zinc-300 hover:bg-zinc-800">Cancel</button>
+        <button onclick="saveSettings()" class="rounded-lg bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-500">Save Settings</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let currentJobId = null;
+    let pollTimer = null;
+    let bufferChannels = [];
+
+    async function init() {
+      await checkHealth();
+      await loadJobHistory();
+      await loadBufferChannels(false);
+    }
+
+    async function checkHealth() {
+      try {
+        const res = await fetch('/api/health');
+        const data = await res.json();
+        const badge = document.getElementById('healthBadge');
+        badge.classList.remove('hidden');
+        if (data.ready) {
+          badge.innerHTML = `<span class="h-2 w-2 rounded-full bg-emerald-400"></span> Ready · ${escapeHtml(data.ai_provider || 'heuristic')}`;
+        } else {
+          badge.innerHTML = '<span class="h-2 w-2 rounded-full bg-rose-400"></span> Missing yt-dlp or ffmpeg';
+        }
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    async function loadJobHistory() {
+      const res = await fetch('/api/jobs');
+      const data = await res.json();
+      const sel = document.getElementById('historySelect');
+      sel.innerHTML = '<option value="">Recent Jobs...</option>';
+      for (const j of data.jobs || []) {
+        const opt = document.createElement('option');
+        opt.value = j.job_id;
+        const label = j.video_title ? j.video_title.slice(0, 36) : j.youtube_url.slice(0, 36);
+        opt.textContent = `[${j.status}] ${label}`;
+        sel.appendChild(opt);
+      }
+    }
+
+    async function loadSelectedJob(jobId) {
+      if (!jobId) return;
+      currentJobId = jobId;
+      await pollJob();
+    }
+
+    async function loadBufferChannels(showAlert) {
+      try {
+        const res = await fetch('/api/buffer/channels');
+        if (!res.ok) {
+          if (showAlert) {
+            const err = await res.json();
+            alert('Buffer error: ' + (err.detail || 'Could not load channels'));
+          }
+          return;
+        }
+        const data = await res.json();
+        bufferChannels = data.channels || [];
+        // Re-render channel selectors if clips are visible
+        document.querySelectorAll('[data-channel-container]').forEach(el => {
+          renderChannelPills(el, el.dataset.clipIndex);
+        });
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    async function submitJob(e) {
+      e.preventDefault();
+      const url = document.getElementById('youtubeUrl').value.trim();
+      if (!url) return;
+      const [minDur, maxDur] = document.getElementById('durationPreset').value.split('-').map(Number);
+
+      document.getElementById('submitBtn').disabled = true;
+      document.getElementById('progressBox').classList.remove('hidden');
+      document.getElementById('progressError').classList.add('hidden');
+      document.getElementById('resultsSection').classList.add('hidden');
+
+      try {
+        const res = await fetch('/api/jobs', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            youtube_url: url,
+            num_clips: Number(document.getElementById('numClips').value),
+            min_duration: minDur,
+            max_duration: maxDur,
+            framing: document.getElementById('framingMode').value,
+            burn_captions: document.getElementById('burnCaptions').value === 'true',
+            topic_focus: document.getElementById('topicFocus').value.trim(),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.detail || 'Failed to start job');
+        }
+        currentJobId = data.job_id;
+        if (pollTimer) clearInterval(pollTimer);
+        pollTimer = setInterval(pollJob, 1500);
+        await pollJob();
+      } catch (err) {
+        document.getElementById('submitBtn').disabled = false;
+        document.getElementById('progressError').textContent = err.message;
+        document.getElementById('progressError').classList.remove('hidden');
+      }
+    }
+
+    async function pollJob() {
+      if (!currentJobId) return;
+      const res = await fetch(`/api/jobs/${currentJobId}`);
+      if (!res.ok) return;
+      const job = await res.json();
+
+      document.getElementById('progressBox').classList.remove('hidden');
+      document.getElementById('progressStep').textContent = job.step || job.status;
+      document.getElementById('progressPct').textContent = `${job.progress || 0}%`;
+      document.getElementById('progressBar').style.width = `${job.progress || 0}%`;
+
+      if (job.status === 'failed') {
+        clearInterval(pollTimer);
+        document.getElementById('submitBtn').disabled = false;
+        document.getElementById('progressError').textContent = job.error || 'Unknown error';
+        document.getElementById('progressError').classList.remove('hidden');
+        await loadJobHistory();
+      } else if (job.status === 'completed') {
+        clearInterval(pollTimer);
+        document.getElementById('submitBtn').disabled = false;
+        renderResults(job);
+        await loadJobHistory();
+      }
+    }
+
+    function scoreColor(score) {
+      if (score >= 85) return 'text-emerald-400 border-emerald-500/40 bg-emerald-500/10';
+      if (score >= 70) return 'text-amber-300 border-amber-500/40 bg-amber-500/10';
+      return 'text-zinc-300 border-zinc-700 bg-zinc-800';
+    }
+
+    function renderResults(job) {
+      document.getElementById('resultsSection').classList.remove('hidden');
+      document.getElementById('videoTitle').textContent = (job.video_meta && job.video_meta.title) || 'Extracted Shorts';
+      document.getElementById('videoSummary').textContent = job.video_summary || '';
+      const methodLabels = {
+        local_heatmap_transcript: 'Heatmap + Transcript (Local)',
+        groq_llama: 'Groq Llama 3.3',
+        ollama_local: 'Ollama Local',
+        gemini_youtube_multimodal: 'Gemini Multimodal',
+        gemini_transcript_fallback: 'Gemini Transcript',
+      };
+      document.getElementById('analysisBadge').textContent = methodLabels[job.analysis_method] || job.analysis_method || 'Analyzed';
+
+      const grid = document.getElementById('clipsGrid');
+      grid.innerHTML = '';
+
+      (job.clips || []).forEach((clip, idx) => {
+        const card = document.createElement('div');
+        card.className = 'glass rounded-2xl p-5 grid grid-cols-1 lg:grid-cols-12 gap-6';
+
+        const bestTag = idx === 0
+          ? '<span class="rounded-full bg-gradient-to-r from-amber-400 to-orange-500 px-2.5 py-0.5 text-[11px] font-bold text-zinc-950">#1 BEST PICK</span>'
+          : `<span class="rounded-full bg-zinc-800 px-2.5 py-0.5 text-[11px] font-semibold text-zinc-300">#${clip.rank}</span>`;
+
+        card.innerHTML = `
+          <div class="lg:col-span-4 flex flex-col items-center">
+            <div class="w-full max-w-[270px] overflow-hidden rounded-xl border border-zinc-800 bg-black shadow-lg">
+              <video controls playsinline preload="metadata" poster="${clip.thumbnail_url}" class="aspect-9-16 w-full object-cover">
+                <source src="${clip.video_url}" type="video/mp4" />
+              </video>
+            </div>
+            <div class="mt-3 flex w-full max-w-[270px] items-center justify-between text-xs text-zinc-400">
+              <span>${clip.start_seconds}s – ${clip.end_seconds}s (${clip.duration}s)</span>
+              <a href="${clip.video_url}" download="${clip.filename}" class="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1 font-medium text-zinc-200 hover:bg-zinc-800">
+                Download MP4
+              </a>
+            </div>
+          </div>
+
+          <div class="lg:col-span-8 flex flex-col justify-between space-y-4">
+            <div class="space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2">
+                  ${bestTag}
+                  <h3 class="text-base font-bold text-white">${escapeHtml(clip.title)}</h3>
+                </div>
+                <div class="rounded-xl border px-3 py-1 text-sm font-bold ${scoreColor(clip.virality_score)}">
+                  ${clip.virality_score}<span class="text-xs font-normal opacity-75">/100</span>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                ${renderSubScore('Hook', clip.scores.hook_strength)}
+                ${renderSubScore('Flow', clip.scores.flow)}
+                ${renderSubScore('Value', clip.scores.value)}
+                ${renderSubScore('Shareable', clip.scores.shareability)}
+              </div>
+
+              <p class="text-xs text-zinc-300"><span class="font-semibold text-zinc-100">Opening Hook:</span> "${escapeHtml(clip.hook)}"</p>
+              <p class="text-xs text-zinc-400 leading-relaxed">${escapeHtml(clip.reasoning)}</p>
+
+              <div>
+                <label class="mb-1 block text-xs font-medium text-zinc-400">Social Caption & Hashtags</label>
+                <textarea id="caption-${idx}" rows="3" class="w-full rounded-xl border border-zinc-800 bg-zinc-900/90 p-2.5 text-xs text-zinc-100 focus:border-violet-500 focus:outline-none">${escapeHtml(clip.social_caption)}</textarea>
+              </div>
+            </div>
+
+            <!-- Buffer Publishing Panel -->
+            <div class="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4 space-y-3">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-semibold text-zinc-200">Post or Schedule via Buffer</span>
+                <span class="text-[11px] text-zinc-500">Free tier: up to 3 channels, 10 queued/ch</span>
+              </div>
+
+              <div data-channel-container data-clip-index="${idx}" class="flex flex-wrap gap-2"></div>
+
+              <div class="flex flex-wrap items-center gap-3 pt-1">
+                <select id="mode-${idx}" onchange="toggleScheduleInput(${idx})" class="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-200">
+                  <option value="addToQueue">Add to Buffer Queue</option>
+                  <option value="customScheduled">Schedule Date & Time</option>
+                </select>
+                <input id="due-${idx}" type="datetime-local" class="hidden rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-200" />
+                <button id="pubBtn-${idx}" onclick="publishClip(${idx})" class="ml-auto rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50 transition">
+                  Send to Buffer
+                </button>
+              </div>
+              <div id="pubStatus-${idx}" class="text-xs"></div>
+            </div>
+          </div>
+        `;
+        grid.appendChild(card);
+        renderChannelPills(card.querySelector('[data-channel-container]'), idx);
+      });
+    }
+
+    function renderSubScore(label, val) {
+      return `
+        <div class="rounded-lg border border-zinc-800 bg-zinc-900/80 px-2.5 py-1.5">
+          <div class="flex justify-between text-[11px] text-zinc-400">
+            <span>${label}</span><span class="font-semibold text-zinc-200">${val}</span>
+          </div>
+          <div class="mt-1 h-1 w-full rounded-full bg-zinc-800">
+            <div class="h-full rounded-full bg-violet-500" style="width: ${val}%"></div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderChannelPills(container, clipIdx) {
+      if (!bufferChannels.length) {
+        container.innerHTML = '<span class="text-xs text-zinc-500">No Buffer channels loaded. Add your Buffer API key in Settings and click "Refresh Buffer Channels".</span>';
+        return;
+      }
+      container.innerHTML = bufferChannels.map(ch => `
+        <label class="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-200 hover:border-violet-500">
+          <input type="checkbox" name="ch-${clipIdx}" value="${ch.id}" class="accent-violet-500" />
+          <span class="uppercase text-[10px] font-bold text-violet-400">${escapeHtml(ch.service || '')}</span>
+          <span>${escapeHtml(ch.displayName || ch.name)}</span>
+        </label>
+      `).join('');
+    }
+
+    function toggleScheduleInput(idx) {
+      const mode = document.getElementById(`mode-${idx}`).value;
+      const due = document.getElementById(`due-${idx}`);
+      due.classList.toggle('hidden', mode !== 'customScheduled');
+    }
+
+    async function publishClip(idx) {
+      const checked = Array.from(document.querySelectorAll(`input[name="ch-${idx}"]:checked`)).map(el => el.value);
+      const statusEl = document.getElementById(`pubStatus-${idx}`);
+      if (!checked.length) {
+        statusEl.innerHTML = '<span class="text-amber-400">Select at least one Buffer channel first.</span>';
+        return;
+      }
+
+      const mode = document.getElementById(`mode-${idx}`).value;
+      let dueAt = null;
+      if (mode === 'customScheduled') {
+        const localVal = document.getElementById(`due-${idx}`).value;
+        if (!localVal) {
+          statusEl.innerHTML = '<span class="text-amber-400">Pick a date and time to schedule.</span>';
+          return;
+        }
+        dueAt = new Date(localVal).toISOString();
+      }
+
+      const btn = document.getElementById(`pubBtn-${idx}`);
+      btn.disabled = true;
+      statusEl.innerHTML = '<span class="text-zinc-400">Uploading clip to public host & scheduling in Buffer...</span>';
+
+      try {
+        const res = await fetch(`/api/jobs/${currentJobId}/clips/${idx}/publish`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            channel_ids: checked,
+            caption: document.getElementById(`caption-${idx}`).value,
+            mode,
+            due_at: dueAt,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Publish failed');
+
+        const summary = (data.results || []).map(r =>
+          r.ok ? `<span class="text-emerald-400">Scheduled (${r.post.id})</span>` : `<span class="text-rose-400">${escapeHtml(r.error)}</span>`
+        ).join(' · ');
+        statusEl.innerHTML = summary;
+      } catch (err) {
+        statusEl.innerHTML = `<span class="text-rose-400">${escapeHtml(err.message)}</span>`;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function openSettings() {
+      const res = await fetch('/api/config');
+      const cfg = await res.json();
+      document.getElementById('cfgAiProvider').value = cfg.ai_provider || 'heuristic';
+      document.getElementById('cfgGroqStatus').textContent = cfg.has_groq_key ? `Saved: ${cfg.groq_key_masked}` : 'Not configured yet';
+      document.getElementById('cfgGroqModel').value = cfg.groq_model || 'llama-3.3-70b-versatile';
+      document.getElementById('cfgOllamaUrl').value = cfg.ollama_url || 'http://localhost:11434';
+      document.getElementById('cfgOllamaModel').value = cfg.ollama_model || 'llama3.1:8b';
+      document.getElementById('cfgGeminiStatus').textContent = cfg.has_gemini_key ? `Saved: ${cfg.gemini_key_masked}` : 'Not configured yet';
+      document.getElementById('cfgBufferStatus').textContent = cfg.has_buffer_key ? `Saved: ${cfg.buffer_key_masked}` : 'Not configured yet';
+      document.getElementById('cfgGeminiModel').value = cfg.gemini_model || 'gemini-3.8-flash';
+      document.getElementById('cfgVideoHost').value = cfg.video_host_provider || 'catbox';
+      document.getElementById('cfgCloudName').value = cfg.cloudinary_cloud_name || '';
+      document.getElementById('cfgUploadPreset').value = cfg.cloudinary_upload_preset || '';
+      document.getElementById('cfgDeleteSource').checked = cfg.delete_source_after_render === 'true';
+      toggleProviderFields();
+      toggleCloudinaryFields();
+      refreshCacheSize();
+      document.getElementById('settingsModal').classList.remove('hidden');
+      document.getElementById('settingsModal').classList.add('flex');
+    }
+
+    function toggleProviderFields() {
+      const p = document.getElementById('cfgAiProvider').value;
+      document.getElementById('groqFields').classList.toggle('hidden', p !== 'groq');
+      document.getElementById('ollamaFields').classList.toggle('hidden', p !== 'ollama');
+      document.getElementById('geminiFields').classList.toggle('hidden', p !== 'gemini');
+    }
+
+    function closeSettings() {
+      document.getElementById('settingsModal').classList.add('hidden');
+      document.getElementById('settingsModal').classList.remove('flex');
+    }
+
+    function toggleCloudinaryFields() {
+      const isCloud = document.getElementById('cfgVideoHost').value === 'cloudinary';
+      document.getElementById('cloudinaryFields').classList.toggle('hidden', !isCloud);
+    }
+
+    async function saveSettings() {
+      const payload = {
+        ai_provider: document.getElementById('cfgAiProvider').value,
+        groq_model: document.getElementById('cfgGroqModel').value,
+        ollama_url: document.getElementById('cfgOllamaUrl').value.trim(),
+        ollama_model: document.getElementById('cfgOllamaModel').value.trim(),
+        gemini_model: document.getElementById('cfgGeminiModel').value,
+        video_host_provider: document.getElementById('cfgVideoHost').value,
+        cloudinary_cloud_name: document.getElementById('cfgCloudName').value.trim(),
+        cloudinary_upload_preset: document.getElementById('cfgUploadPreset').value.trim(),
+        delete_source_after_render: document.getElementById('cfgDeleteSource').checked ? 'true' : 'false',
+      };
+      const grKey = document.getElementById('cfgGroqKey').value.trim();
+      const gKey = document.getElementById('cfgGeminiKey').value.trim();
+      const bKey = document.getElementById('cfgBufferKey').value.trim();
+      if (grKey) payload.groq_api_key = grKey;
+      if (gKey) payload.gemini_api_key = gKey;
+      if (bKey) payload.buffer_api_key = bKey;
+
+      await fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      document.getElementById('cfgGroqKey').value = '';
+      document.getElementById('cfgGeminiKey').value = '';
+      document.getElementById('cfgBufferKey').value = '';
+      closeSettings();
+      await checkHealth();
+      await loadBufferChannels(false);
+    }
+
+    function formatBytes(bytes) {
+      if (!bytes) return '0 MB';
+      const mb = bytes / (1024 * 1024);
+      return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb.toFixed(1)} MB`;
+    }
+
+    async function refreshCacheSize() {
+      const el = document.getElementById('cacheSizeText');
+      try {
+        const res = await fetch('/api/cache/downloads');
+        const data = await res.json();
+        el.textContent = `${formatBytes(data.total_bytes)} across ${data.files_count} file(s)`;
+      } catch {
+        el.textContent = 'Unavailable';
+      }
+    }
+
+    async function clearDownloadCache() {
+      const res = await fetch('/api/cache/downloads', { method: 'DELETE' });
+      const data = await res.json();
+      document.getElementById('cacheSizeText').textContent = `Cleared ${formatBytes(data.freed_bytes)} (${data.deleted_files} files)`;
+    }
+
+    function escapeHtml(str) {
+      return String(str || '').replace(/[&<>"']/g, s => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[s]));
+    }
+
+    init();
+  </script>
+</body>
+</html>
