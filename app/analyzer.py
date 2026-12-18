@@ -26,8 +26,10 @@ HOOK_WORDS = {
 }
 
 
-def _json_schema_instructions(num_clips: int, min_duration: int, max_duration: int, topic_focus: str) -> str:
-    base = _build_prompt(num_clips, min_duration, max_duration, topic_focus)
+def _json_schema_instructions(
+    num_clips: int, min_duration: int, max_duration: int, topic_focus: str, campaign_context: str = ""
+) -> str:
+    base = _build_prompt(num_clips, min_duration, max_duration, topic_focus, campaign_context)
     return (
         f"{base}\n"
         "Return ONLY valid JSON matching this exact structure:\n"
@@ -40,7 +42,7 @@ def _json_schema_instructions(num_clips: int, min_duration: int, max_duration: i
         '      "start_seconds": 12.5,\n'
         '      "end_seconds": 48.0,\n'
         '      "virality_score": 88,\n'
-        '      "scores": {"hook_strength": 90, "flow": 85, "value": 88, "shareability": 86},\n'
+        '      "scores": {"hook_strength": 90, "flow": 85, "value": 88, "shareability": 86, "opening_impact": 87, "context_completeness": 90, "campaign_relevance": 80, "compliance": 85},\n'
         '      "reasoning": "Why this clip works as a viral short",\n'
         '      "social_caption": "Scroll-stopping caption #shorts #viral"\n'
         "    }\n"
@@ -57,13 +59,14 @@ def _analyze_with_groq(
     max_duration: int,
     topic_focus: str,
     video_duration: float,
+    campaign_context: str = "",
 ) -> Tuple[AnalysisResult, str]:
     if not cfg.groq_api_key.strip():
         raise ValueError("Groq API key is required. Get a free key at console.groq.com.")
     if not transcript.strip():
         raise ValueError("This video has no subtitles/transcript for Groq to analyze. Use 'Smart Heatmap + Transcript' mode instead.")
 
-    prompt = _json_schema_instructions(num_clips, min_duration, max_duration, topic_focus)
+    prompt = _json_schema_instructions(num_clips, min_duration, max_duration, topic_focus, campaign_context)
     resp = httpx.post(
         "https://api.groq.com/openai/v1/chat/completions",
         headers={
@@ -96,11 +99,12 @@ def _analyze_with_ollama(
     max_duration: int,
     topic_focus: str,
     video_duration: float,
+    campaign_context: str = "",
 ) -> Tuple[AnalysisResult, str]:
     if not transcript.strip():
         raise ValueError("This video has no subtitles/transcript for Ollama to analyze.")
 
-    prompt = _json_schema_instructions(num_clips, min_duration, max_duration, topic_focus)
+    prompt = _json_schema_instructions(num_clips, min_duration, max_duration, topic_focus, campaign_context)
     base_url = (cfg.ollama_url or "http://localhost:11434").rstrip("/")
     resp = httpx.post(
         f"{base_url}/api/chat",
@@ -371,6 +375,7 @@ def analyze_video(
     min_duration: int = 20,
     max_duration: int = 60,
     topic_focus: str = "",
+    campaign_context: str = "",
 ) -> Tuple[AnalysisResult, str]:
     """Dispatch clip analysis to the configured provider (heuristic, groq, ollama, or gemini)."""
     transcript = format_transcript_for_llm(cues) if cues else ""
@@ -387,6 +392,7 @@ def analyze_video(
             model=cfg.gemini_model,
             transcript_fallback=transcript,
             video_duration=video_duration,
+            campaign_context=campaign_context,
         )
 
     if provider == "groq":
@@ -398,6 +404,7 @@ def analyze_video(
             max_duration=max_duration,
             topic_focus=topic_focus,
             video_duration=video_duration,
+            campaign_context=campaign_context,
         )
 
     if provider == "ollama":
@@ -409,6 +416,7 @@ def analyze_video(
             max_duration=max_duration,
             topic_focus=topic_focus,
             video_duration=video_duration,
+            campaign_context=campaign_context,
         )
 
     return _analyze_heuristic(

@@ -1,0 +1,244 @@
+"""Clipping pipeline: metadata → download → transcript → analysis → render.
+
+This is the original ShortsFactory pipeline moved out of main.py. Changes:
+- Each step records completion in the job, so ``retry`` resumes instead of redoing work
+  (download/whisper were already cached on disk; the analysis result and rendered clips
+  are now reused too).
+- ``render_job_clip`` is the single render path, shared by the pipeline and re-render.
+- Campaign context goes to the analyzer; results go through clip_quality post-processing.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+import time
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from app import config, job_store
+from app.analyzer import analyze_video
+from app.config import load_config
+from app.job_store import ClipStatus
+from app.services import clip_quality
+from app.services.campaign_service import CampaignService, analysis_context
+from app.services.caption_service import build_platform_captions
+from app.services.compliance import evaluate_compliance
+from app.services.source_info import (
+    DOWNLOAD_PROGRESS_START,
+    format_download_step,
+    human_bytes,
+    human_duration,
+    overall_download_progress,
+)
+from app.validation import redact_with_config
+from app.video_processor import (
+    DownloadProgress,
+    SubtitleCue,
+    download_video_and_subs,
+    fetch_video_metadata,
+    generate_ass_subtitles,
+    parse_vtt_to_cues,
+    render_clip,
+    transcribe_with_whisper,
+)
+
+
+def _set(job_id: str, **fields: Any) -> None:
+    job_store.update_job(job_id, lambda j: j.update(fields))
+
+
+def _mark_step(job_id: str, step: str) -> None:
+    def _fn(j: Dict[str, Any]) -> None:
+        if step not in j["completed_steps"]:
+            j["completed_steps"].append(step)
+    job_store.update_job(job_id, _fn)
+
+
+PROGRESS_WRITE_INTERVAL = 2.0  # seconds between job-file writes while downloading
+
+
+def download_progress_reporter(job_id: str, clock: Callable[[], float] = time.monotonic) -> Callable[[DownloadProgress, int, int], None]:
+    """Build a yt-dlp progress callback that writes throttled, human-readable progress to the job."""
+    last = {"at": float("-inf")}
+
+    def report(p: DownloadProgress, stream_no: int, stream_count: int) -> None:
+        now = clock()
+        if p.status != "finished" and now - last["at"] < PROGRESS_WRITE_INTERVAL:
+            return
+        last["at"] = now
+        _set(job_id, step=format_download_step(p, stream_no, stream_count),
+             progress=overall_download_progress(p, stream_no, stream_count))
+    return report
+
+
+def load_source(job: Dict[str, Any]) -> Tuple[Path, List[SubtitleCue]]:
+    """Return the cached source video and transcript cues (re-downloading only if missing)."""
+    meta = job["video_meta"]
+    source_mp4, vtt_path = download_video_and_subs(job["youtube_url"], meta["video_id"])
+    cues = parse_vtt_to_cues(vtt_path)
+    if not cues:
+        cues = transcribe_with_whisper(source_mp4, meta["video_id"])
+    return source_mp4, cues
+
+
+def render_job_clip(job_id: str, clip: Dict[str, Any], source_mp4: Path, cues: List[SubtitleCue]) -> None:
+    """Render one clip's MP4 + thumbnail from its stored start/end/framing/captions settings."""
+    out_dir = config.CLIPS_DIR / job_id
+    out_dir.mkdir(parents=True, exist_ok=True)
+    number = clip["index"] + 1
+    ass_path: Optional[Path] = None
+    burn = bool(clip.get("burn_captions"))
+    if burn and cues:
+        ass_path = generate_ass_subtitles(cues, clip["start_seconds"], clip["end_seconds"], out_dir / f"clip_{number}.ass")
+    render_clip(
+        source_mp4=source_mp4,
+        start_sec=clip["start_seconds"],
+        end_sec=clip["end_seconds"],
+        output_mp4=out_dir / f"clip_{number}.mp4",
+        thumb_jpg=out_dir / f"clip_{number}.jpg",
+        framing=clip.get("framing") or "crop",
+        ass_path=ass_path,
+        cues=cues if burn else None,
+    )
+
+
+def _clip_record(job_id: str, idx: int, clip: Dict[str, Any], opts: Dict[str, Any]) -> Dict[str, Any]:
+    mp4_name, thumb_name = f"clip_{idx + 1}.mp4", f"clip_{idx + 1}.jpg"
+    return job_store.normalize_clip({
+        "index": idx,
+        "rank": idx + 1,
+        "title": clip["title"],
+        "hook": clip.get("hook", ""),
+        "start_seconds": clip["start_seconds"],
+        "end_seconds": clip["end_seconds"],
+        "duration": round(clip["end_seconds"] - clip["start_seconds"], 1),
+        "virality_score": clip.get("virality_score", 0),
+        "scores": clip.get("scores", {}),
+        "reasoning": clip.get("reasoning", ""),
+        "selection_explanation": clip.get("selection_explanation", ""),
+        "quality_flags": clip.get("quality_flags", []),
+        "campaign_suitability_score": clip.get("campaign_suitability_score"),
+        "social_caption": clip.get("social_caption", ""),
+        "video_url": f"/api/clips/{job_id}/{mp4_name}",
+        "thumbnail_url": f"/api/clips/{job_id}/{thumb_name}",
+        "filename": mp4_name,
+        "framing": opts.get("framing", "crop"),
+        "burn_captions": bool(opts.get("burn_captions", True)),
+        "render_status": "pending",
+        "status": ClipStatus.GENERATED,
+    })
+
+
+def run_pipeline(job_id: str) -> None:
+    cfg = load_config()
+    try:
+        job = job_store.load_job(job_id)
+        opts = job["options"]
+        url = job["youtube_url"]
+        campaign = CampaignService().find(job.get("campaign_id"))
+        done = set(job.get("completed_steps") or [])
+
+        # 1. Metadata
+        if "metadata" not in done or not job.get("video_meta"):
+            _set(job_id, status="running", step="Fetching video metadata...", progress=12, error=None)
+            meta = fetch_video_metadata(url)
+            _set(job_id, video_meta={
+                "video_id": meta.video_id, "title": meta.title, "duration": meta.duration,
+                "uploader": meta.uploader, "thumbnail": meta.thumbnail, "webpage_url": meta.webpage_url,
+                "heatmap": meta.heatmap, "tags": meta.tags,
+                "estimated_download_bytes": meta.estimated_download_bytes,
+            })
+            _mark_step(job_id, "metadata")
+        job = job_store.load_job(job_id)
+        meta = job["video_meta"]
+
+        # 2. Download (cached on disk) + transcript
+        size = f", ~{human_bytes(meta['estimated_download_bytes'])}" if meta.get("estimated_download_bytes") else ""
+        _set(job_id, status="running", progress=DOWNLOAD_PROGRESS_START, error=None,
+             step=f"Preparing download: {meta['title']} ({human_duration(meta.get('duration'))}{size})")
+        source_mp4, vtt_path = download_video_and_subs(url, meta["video_id"], on_progress=download_progress_reporter(job_id))
+        _set(job_id, step="Source video ready.", progress=35)
+        cues = parse_vtt_to_cues(vtt_path)
+        if not cues:
+            _set(job_id, step="Captions unavailable — transcribing audio locally with Whisper...", progress=36)
+            cues = transcribe_with_whisper(source_mp4, meta["video_id"])
+        _mark_step(job_id, "download")
+
+        # 3. Analysis (reused on retry)
+        job = job_store.load_job(job_id)
+        if not job.get("analysis_result"):
+            _set(job_id, step=f"Analyzing video ({cfg.ai_provider}) for viral moments...", progress=48)
+            analysis, method = analyze_video(
+                cfg=cfg,
+                youtube_url=meta.get("webpage_url") or url,
+                video_title=meta["title"],
+                video_duration=meta["duration"],
+                cues=cues,
+                heatmap=meta.get("heatmap") or [],
+                tags=meta.get("tags") or [],
+                num_clips=opts["num_clips"],
+                min_duration=opts["min_duration"],
+                max_duration=opts["max_duration"],
+                topic_focus=opts.get("topic_focus", ""),
+                campaign_context=analysis_context(campaign),
+            )
+            raw = [c.model_dump() for c in analysis.clips]
+            ranked, dropped = clip_quality.refine_clips(
+                raw, video_duration=meta["duration"], cues=cues, campaign=campaign, num_clips=opts["num_clips"]
+            )
+            if not ranked:
+                raise RuntimeError("Analysis produced no valid clips. " + "; ".join(dropped[:5]))
+            clips = [_clip_record(job_id, i, c, opts) for i, c in enumerate(ranked)]
+            for clip in clips:
+                clip["platform_captions"] = build_platform_captions(clip, campaign)
+            _set(job_id, analysis_result={"method": method, "dropped": dropped}, analysis_method=method,
+                 analysis_warnings=dropped, video_summary=analysis.video_summary, clips=clips)
+            _mark_step(job_id, "analysis")
+
+        # 4. Render (skips clips already rendered by a previous attempt)
+        job = job_store.load_job(job_id)
+        total = max(1, len(job["clips"]))
+        for clip in job["clips"]:
+            mp4 = config.CLIPS_DIR / job_id / clip["filename"]
+            if clip.get("render_status") == "ready" and mp4.exists():
+                continue
+            idx = clip["index"]
+            _set(job_id, step=f"Rendering vertical clip {idx + 1}/{total}: {clip['title']}", progress=55 + int(idx / total * 40))
+            render_job_clip(job_id, clip, source_mp4, cues)
+            _mark_clip_rendered(job_id, idx, campaign, job.get("source_check"))
+
+        if cfg.delete_source_after_render == "true" and source_mp4.exists():
+            source_mp4.unlink(missing_ok=True)
+
+        job = job_store.load_job(job_id)
+        _set(job_id, status="completed", progress=100,
+             step=f"Done! Extracted and rendered {len(job['clips'])} ranked shorts. Review them before publishing.")
+        _mark_step(job_id, "render")
+        _notify_ready(job_id)
+    except Exception as exc:  # noqa: BLE001 — record any failure on the job
+        try:
+            _set(job_id, status="failed", step="Pipeline failed — use Retry to resume", progress=100,
+                 error=redact_with_config(exc))
+        except Exception:
+            pass
+
+
+def _mark_clip_rendered(job_id: str, idx: int, campaign: Optional[Dict[str, Any]], source_check: Optional[Dict[str, Any]]) -> None:
+    def _fn(j: Dict[str, Any]) -> None:
+        c = job_store.get_clip(j, idx)
+        c["render_status"] = "ready"
+        c["render_error"] = None
+        c.update(evaluate_compliance(c, campaign, source_check))
+    job_store.update_job(job_id, _fn)
+
+
+def _notify_ready(job_id: str) -> None:
+    try:
+        from app.services.notification_service import NotificationService
+
+        job = job_store.load_job(job_id)
+        title = (job.get("video_meta") or {}).get("title") or job["youtube_url"]
+        NotificationService().emit(
+            kind="clips_ready", title=f"{len(job['clips'])} clips ready for review",
+            body=title, link_type="job", link_id=job_id, dedupe_key=f"clips_ready:{job_id}:{job.get('created_at')}",
+        )
+    except Exception:
+        pass

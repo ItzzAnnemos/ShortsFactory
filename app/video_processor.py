@@ -4,9 +4,10 @@ import html
 import json
 import re
 import subprocess
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.config import DOWNLOADS_DIR
 
@@ -28,10 +29,123 @@ class VideoMetadata:
     webpage_url: str
     heatmap: List[Dict[str, float]] = field(default_factory=list)
     tags: List[str] = field(default_factory=list)
+    estimated_download_bytes: Optional[int] = None
 
 
-def _run(cmd: List[str]) -> subprocess.CompletedProcess:
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+@dataclass
+class DownloadProgress:
+    """One yt-dlp progress update for a single stream (video or audio)."""
+
+    format_id: str
+    status: str  # "downloading" | "finished" | ...
+    downloaded_bytes: Optional[float] = None
+    total_bytes: Optional[float] = None  # exact or estimated
+    speed: Optional[float] = None  # bytes/second
+    eta: Optional[float] = None  # seconds
+    fragment_index: Optional[int] = None
+    fragment_count: Optional[int] = None
+
+    @property
+    def fraction(self) -> Optional[float]:
+        if self.status == "finished":
+            return 1.0
+        if self.downloaded_bytes is not None and self.total_bytes:
+            return max(0.0, min(1.0, self.downloaded_bytes / self.total_bytes))
+        if self.fragment_index is not None and self.fragment_count:
+            return max(0.0, min(1.0, self.fragment_index / self.fragment_count))
+        return None
+
+
+# Machine-readable progress lines (one per update thanks to --newline). "NA" marks missing values.
+PROGRESS_PREFIX = "SFPROG|"
+PROGRESS_TEMPLATE = (
+    "download:" + PROGRESS_PREFIX
+    + "%(info.format_id)s|%(progress.status)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s"
+    "|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s"
+    "|%(progress.fragment_index)s|%(progress.fragment_count)s"
+)
+_FORMATS_LINE_RE = re.compile(r"Downloading \d+ format\(s\): (\S+)")
+
+
+def _num(value: str) -> Optional[float]:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None  # "NA", "None", ""
+
+
+def parse_progress_line(line: str) -> Optional[DownloadProgress]:
+    if not line.startswith(PROGRESS_PREFIX):
+        return None
+    parts = line[len(PROGRESS_PREFIX):].strip().split("|")
+    if len(parts) != 9:
+        return None
+    fmt, status, done, total, total_est, speed, eta, frag_i, frag_n = parts
+    frag_index, frag_count = _num(frag_i), _num(frag_n)
+    return DownloadProgress(
+        format_id=fmt,
+        status=status,
+        downloaded_bytes=_num(done),
+        total_bytes=_num(total) or _num(total_est),
+        speed=_num(speed),
+        eta=_num(eta),
+        fragment_index=int(frag_index) if frag_index is not None else None,
+        fragment_count=int(frag_count) if frag_count is not None else None,
+    )
+
+
+ProgressCallback = Callable[[DownloadProgress, int, int], None]
+
+
+def _run_streaming(cmd: List[str], on_line: Callable[[str], None]) -> None:
+    """Run a command, feeding each output line to ``on_line`` as it is printed."""
+    tail: deque = deque(maxlen=40)
+    # stderr is merged into stdout: reading two pipes sequentially can deadlock.
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    assert proc.stdout is not None
+    for raw in proc.stdout:
+        line = raw.rstrip("\n")
+        if not line.startswith(PROGRESS_PREFIX):
+            tail.append(line)
+        try:
+            on_line(line)
+        except Exception:
+            pass  # a progress-reporting problem must never break the download
+    rc = proc.wait()
+    if rc != 0:
+        errors = [ln for ln in tail if "ERROR" in ln] or list(tail)[-5:]
+        raise RuntimeError(f"Command failed ({' '.join(cmd[:3])}): {' '.join(errors).strip()}")
+
+
+def _estimate_download_bytes(info: Dict[str, Any]) -> Optional[int]:
+    """Approximate size of the formats download_video_and_subs selects (best ≤1080p mp4 + m4a audio)."""
+    duration = float(info.get("duration") or 0)
+
+    def size(f: Dict[str, Any], rate_key: str) -> Optional[float]:
+        exact = f.get("filesize") or f.get("filesize_approx")
+        if exact:
+            return float(exact)
+        rate = f.get(rate_key) or f.get("tbr")
+        return float(rate) * 1000 / 8 * duration if rate and duration else None
+
+    formats = info.get("formats") or []
+    videos = [f for f in formats if f.get("vcodec") not in (None, "none") and f.get("acodec") in (None, "none")
+              and f.get("ext") == "mp4" and (f.get("height") or 0) <= 1080]
+    audios = [f for f in formats if f.get("vcodec") in (None, "none") and f.get("acodec") not in (None, "none")
+              and f.get("ext") == "m4a"]
+    if not videos:
+        return None
+    best_video = max(videos, key=lambda f: ((f.get("height") or 0), (f.get("tbr") or 0)))
+    best_audio = max(audios, key=lambda f: (f.get("abr") or f.get("tbr") or 0)) if audios else None
+    total = (size(best_video, "vbr") or 0) + ((size(best_audio, "abr") or 0) if best_audio else 0)
+    return int(total) or None
+
+
+def _run(cmd: List[str], timeout: Optional[float] = None) -> subprocess.CompletedProcess:
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"Command timed out after {timeout:.0f}s ({' '.join(cmd[:3])})")
     if proc.returncode != 0:
         raise RuntimeError(f"Command failed ({' '.join(cmd[:3])}): {proc.stderr.strip() or proc.stdout.strip()}")
     return proc
@@ -47,7 +161,7 @@ def check_dependencies() -> dict[str, bool]:
     }
 
 
-def fetch_video_metadata(youtube_url: str) -> VideoMetadata:
+def fetch_video_metadata(youtube_url: str, timeout: Optional[float] = None) -> VideoMetadata:
     """Fetch YouTube video metadata without downloading the video."""
     proc = _run([
         "yt-dlp",
@@ -55,7 +169,7 @@ def fetch_video_metadata(youtube_url: str) -> VideoMetadata:
         "--no-playlist",
         "--no-warnings",
         youtube_url,
-    ])
+    ], timeout=timeout)
     info = json.loads(proc.stdout.splitlines()[0])
     return VideoMetadata(
         video_id=info.get("id", "video"),
@@ -66,25 +180,46 @@ def fetch_video_metadata(youtube_url: str) -> VideoMetadata:
         webpage_url=info.get("webpage_url", youtube_url),
         heatmap=info.get("heatmap") or [],
         tags=(info.get("tags") or [])[:10],
+        estimated_download_bytes=_estimate_download_bytes(info),
     )
 
 
-def download_video_and_subs(youtube_url: str, video_id: str) -> Tuple[Path, Optional[Path]]:
+def download_video_and_subs(
+    youtube_url: str, video_id: str, on_progress: Optional[ProgressCallback] = None
+) -> Tuple[Path, Optional[Path]]:
     """Download source MP4 (cached) and English VTT subtitles if available."""
     mp4_path = DOWNLOADS_DIR / f"{video_id}.mp4"
     sub_base = DOWNLOADS_DIR / f"{video_id}"
 
     if not mp4_path.exists():
-        _run([
+        streams: List[str] = []  # format ids in download order (video, then audio)
+        expected = {"count": 1}
+
+        def handle(line: str) -> None:
+            m = _FORMATS_LINE_RE.search(line)
+            if m:
+                expected["count"] = max(1, len(m.group(1).split("+")))
+                return
+            prog = parse_progress_line(line)
+            if prog is None or on_progress is None:
+                return
+            if prog.format_id not in streams:
+                streams.append(prog.format_id)
+            on_progress(prog, streams.index(prog.format_id) + 1, max(expected["count"], len(streams)))
+
+        _run_streaming([
             "yt-dlp",
             "--no-playlist",
             "--retries", "5",
             "--fragment-retries", "5",
+            "--newline",
+            "--progress",
+            "--progress-template", PROGRESS_TEMPLATE,
             "-f", "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best",
             "--merge-output-format", "mp4",
             "-o", str(mp4_path),
             youtube_url,
-        ])
+        ], handle)
 
     vtt_path = _find_existing_vtt(video_id)
     if vtt_path is None:

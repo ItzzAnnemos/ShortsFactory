@@ -1,0 +1,24 @@
+body { background-color: #09090b; color: #f4f4f5; }
+.glass { background: rgba(24, 24, 27, 0.85); backdrop-filter: blur(12px); border: 1px solid rgba(63, 63, 70, 0.6); }
+.aspect-9-16 { aspect-ratio: 9 / 16; }
+.lbl { display: block; margin-bottom: 0.25rem; font-size: 0.75rem; color: #a1a1aa; }
+.inp { width: 100%; border-radius: 0.5rem; border: 1px solid #27272a; background: #18181b; padding: 0.5rem 0.75rem; font-size: 0.75rem; color: #e4e4e7; }
+.inp:focus { outline: none; border-color: #8b5cf6; }
+.btn-primary { border-radius: 0.6rem; background: linear-gradient(to right, #7c3aed, #c026d3); padding: 0.45rem 1rem; font-size: 0.75rem; font-weight: 600; color: white; }
+.btn-primary:hover { filter: brightness(1.1); }
+.btn-primary:disabled, .btn-secondary:disabled, .btn-ok:disabled, .btn-danger:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-secondary { border-radius: 0.5rem; border: 1px solid #3f3f46; background: #18181b; padding: 0.35rem 0.8rem; font-size: 0.75rem; font-weight: 500; color: #e4e4e7; }
+.btn-secondary:hover { background: #27272a; }
+.btn-ok { border-radius: 0.5rem; background: #059669; padding: 0.35rem 0.8rem; font-size: 0.75rem; font-weight: 600; color: white; }
+.btn-ok:hover { background: #10b981; }
+.btn-danger { border-radius: 0.5rem; border: 1px solid rgba(244,63,94,.4); background: rgba(244,63,94,.1); padding: 0.35rem 0.8rem; font-size: 0.75rem; font-weight: 500; color: #fda4af; }
+.btn-danger:hover { background: rgba(244,63,94,.2); }
+.tab-btn { border-radius: 0.5rem; padding: 0.4rem 0.75rem; color: #a1a1aa; }
+.tab-btn:hover { color: white; background: #18181b; }
+.tab-btn.active { background: #27272a; color: white; }
+.filter-btn { border-radius: 0.4rem; border: 1px solid #27272a; padding: 0.2rem 0.5rem; color: #a1a1aa; }
+.filter-btn.active { border-color: #8b5cf6; color: white; }
+.badge { margin-left: 0.25rem; border-radius: 999px; background: #e11d48; padding: 0 0.4rem; font-size: 10px; font-weight: 700; color: white; }
+.pill { display: inline-flex; align-items: center; border-radius: 999px; border-width: 1px; padding: 0.1rem 0.6rem; font-size: 11px; font-weight: 500; }
+details > summary { cursor: pointer; list-style: none; }
+details > summary::-webkit-details-marker { display: none; }

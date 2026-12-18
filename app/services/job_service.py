@@ -1,0 +1,105 @@
+"""Job creation (campaign-aware), listing and retry."""
+from __future__ import annotations
+
+import uuid
+from typing import Any, Dict, List, Optional
+
+from pydantic import BaseModel, Field, model_validator
+
+from app import job_store
+from app.errors import ConfirmationRequiredError, ConflictError, ValidationError
+from app.services.campaign_service import CampaignService, campaign_snapshot, check_source, effective_job_options
+from app.timeutil import now_iso
+from app.validation import validate_source_video_url
+
+
+class CreateJobRequest(BaseModel):
+    youtube_url: str
+    num_clips: int = Field(default=5, ge=1, le=10)
+    min_duration: int = Field(default=20, ge=10, le=90)
+    max_duration: int = Field(default=60, ge=15, le=120)
+    framing: str = Field(default="crop", pattern="^(crop|blur)$")
+    burn_captions: bool = Field(default=True)
+    topic_focus: str = Field(default="", max_length=500)
+    campaign_id: Optional[str] = None
+    acknowledge_source_warning: bool = False
+
+    @model_validator(mode="after")
+    def _range(self) -> "CreateJobRequest":
+        if self.min_duration > self.max_duration:
+            raise ValueError("min_duration cannot be greater than max_duration")
+        return self
+
+
+def build_job(req: CreateJobRequest) -> Dict[str, Any]:
+    url = validate_source_video_url(req.youtube_url)
+    campaign = None
+    if req.campaign_id:
+        campaign = CampaignService().get(req.campaign_id)
+        if campaign["status"] in ("archived", "completed"):
+            raise ValidationError(f"Campaign '{campaign['name']}' is {campaign['status']}; reactivate it to create new jobs.")
+    source = check_source(campaign, url)
+    if campaign and not source["approved"] and not req.acknowledge_source_warning:
+        raise ConfirmationRequiredError(source["message"], code="source_not_authorized")
+
+    opts = effective_job_options(campaign, req.model_dump(exclude={"acknowledge_source_warning"}))
+    opts["youtube_url"] = url
+    job_id = uuid.uuid4().hex[:12]
+    return {
+        "job_id": job_id,
+        "youtube_url": url,
+        "status": "queued",
+        "step": "Starting pipeline...",
+        "progress": 5,
+        "created_at": now_iso(),
+        "options": opts,
+        "campaign_id": campaign["id"] if campaign else None,
+        "campaign_snapshot": campaign_snapshot(campaign) if campaign else None,
+        "source_check": {**source, "acknowledged": bool(req.acknowledge_source_warning) and not source["approved"]},
+        "video_meta": None,
+        "video_summary": "",
+        "analysis_method": "",
+        "clips": [],
+        "completed_steps": [],
+        "error": None,
+    }
+
+
+def prepare_retry(job_id: str) -> Dict[str, Any]:
+    def _fn(job: Dict[str, Any]) -> Dict[str, Any]:
+        if job.get("status") not in ("failed",):
+            raise ConflictError(f"Only failed jobs can be retried (job is {job.get('status')}).")
+        job.update(status="queued", step="Retrying from the last completed step...", progress=5, error=None)
+        return job
+    return job_store.update_job(job_id, _fn)
+
+
+def job_summaries(limit: int = 30, campaign_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    campaigns = {c["id"]: c for c in CampaignService().list(include_archived=True)}
+    out: List[Dict[str, Any]] = []
+    for data in job_store.iter_jobs():
+        if campaign_id and data.get("campaign_id") != campaign_id:
+            continue
+        clips = data.get("clips") or []
+        c = campaigns.get(data.get("campaign_id") or "")
+        out.append({
+            "job_id": data["job_id"],
+            "youtube_url": data.get("youtube_url", ""),
+            "status": data.get("status", "unknown"),
+            "created_at": data.get("created_at", ""),
+            "video_title": (data.get("video_meta") or {}).get("title", ""),
+            "clip_count": len(clips),
+            "campaign_id": data.get("campaign_id"),
+            "campaign_name": c["name"] if c else None,
+            "clip_status_counts": _count(c2.get("status") for c2 in clips),
+        })
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _count(values) -> Dict[str, int]:
+    out: Dict[str, int] = {}
+    for v in values:
+        out[v] = out.get(v, 0) + 1
+    return out

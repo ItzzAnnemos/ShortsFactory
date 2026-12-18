@@ -9,7 +9,7 @@ import httpx
 BUFFER_GRAPHQL_URL = "https://api.buffer.com"
 
 
-async def _buffer_graphql(api_key: str, query: str) -> Dict[str, Any]:
+async def _buffer_graphql(api_key: str, query: str, variables: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     if not api_key.strip():
         raise ValueError("Buffer API key is required.")
     headers = {
@@ -17,7 +17,10 @@ async def _buffer_graphql(api_key: str, query: str) -> Dict[str, Any]:
         "Content-Type": "application/json",
     }
     async with httpx.AsyncClient(timeout=30.0) as client:
-        resp = await client.post(BUFFER_GRAPHQL_URL, headers=headers, json={"query": query})
+        body: Dict[str, Any] = {"query": query}
+        if variables:
+            body["variables"] = variables
+        resp = await client.post(BUFFER_GRAPHQL_URL, headers=headers, json=body)
     if resp.status_code >= 400:
         raise RuntimeError(f"Buffer API HTTP {resp.status_code}: {resp.text}")
     payload = resp.json()
@@ -119,47 +122,65 @@ async def create_buffer_post(
     video_url: str,
     mode: str = "addToQueue",
     due_at: Optional[str] = None,
+    metadata: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Schedule or queue a video post to a Buffer channel via GraphQL createPost."""
-    due_line = f"dueAt: {json.dumps(due_at)}" if (mode == "customScheduled" and due_at) else ""
-    mode_value = "customScheduled" if (mode == "customScheduled" and due_at) else "addToQueue"
+    """Schedule or queue a video post to a Buffer channel via GraphQL createPost.
 
-    mutation = f"""
-    mutation CreateVideoPost {{
-      createPost(
-        input: {{
-          text: {json.dumps(text)}
-          channelId: {json.dumps(channel_id)}
-          schedulingType: automatic
-          mode: {mode_value}
-          {due_line}
-          assets: [
-            {{
-              video: {{
-                url: {json.dumps(video_url)}
-              }}
-            }}
-          ]
-        }}
-      ) {{
-        ... on PostActionSuccess {{
-          post {{
-            id
-            text
-            dueAt
-          }}
-        }}
-        ... on MutationError {{
-          message
-        }}
-      }}
-    }}
+    ``metadata`` is Buffer's PostInputMetaData, e.g. {"youtube": {"title": ..., "categoryId": ...}}
+    or {"instagram": {"type": "reel", "shouldShareToFeed": true}}. Values are sent as GraphQL
+    variables (never interpolated into the query string).
     """
-    data = await _buffer_graphql(api_key, mutation)
+    scheduled = mode == "customScheduled" and bool(due_at)
+    post_input: Dict[str, Any] = {
+        "text": text,
+        "channelId": channel_id,
+        "schedulingType": "automatic",
+        "mode": "customScheduled" if scheduled else "addToQueue",
+        "assets": [{"video": {"url": video_url}}],
+    }
+    if scheduled:
+        post_input["dueAt"] = due_at
+    if metadata:
+        post_input["metadata"] = metadata
+
+    mutation = """
+    mutation CreateVideoPost($input: CreatePostInput!) {
+      createPost(input: $input) {
+        ... on PostActionSuccess {
+          post { id text dueAt status }
+        }
+        ... on MutationError {
+          message
+        }
+      }
+    }
+    """
+    data = await _buffer_graphql(api_key, mutation, {"input": post_input})
     result = data.get("createPost") or {}
     if "message" in result and result["message"]:
         raise RuntimeError(f"Buffer rejected post: {result['message']}")
     post = result.get("post")
     if not post:
         raise RuntimeError(f"Unexpected Buffer createPost response: {data}")
+    return post
+
+
+async def fetch_post(api_key: str, post_id: str) -> Dict[str, Any]:
+    """Fetch a post's delivery state (status: draft|needs_approval|scheduled|sending|sent|error)."""
+    query = """
+    query GetPost($input: PostInput!) {
+      post(input: $input) {
+        id
+        status
+        dueAt
+        sentAt
+        externalLink
+        error { message }
+      }
+    }
+    """
+    data = await _buffer_graphql(api_key, query, {"input": {"id": post_id}})
+    post = data.get("post")
+    if not post:
+        raise RuntimeError("Buffer did not return the post.")
     return post
