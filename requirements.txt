@@ -6,4 +6,6 @@ pydantic>=2.7.0
 python-dotenv>=1.0.0
 python-multipart>=0.0.9
 pillow>=10.0.0
+numpy>=1.26
+opencv-python-headless>=4.9,<5
 faster-whisper>=1.0.0

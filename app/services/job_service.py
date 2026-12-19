@@ -20,6 +20,7 @@ class CreateJobRequest(BaseModel):
     max_duration: int = Field(default=60, ge=15, le=120)
     framing: str = Field(default="crop", pattern="^(crop|blur)$")
     burn_captions: bool = Field(default=True)
+    music: bool = Field(default=True)
     topic_focus: str = Field(default="", max_length=500)
     campaign_id: Optional[str] = None
     acknowledge_source_warning: bool = False

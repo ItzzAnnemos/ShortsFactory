@@ -27,7 +27,7 @@ from app.models.submission import SubmissionCreate
 from app.repositories.publication_repository import PublicationRepository
 from app.services.campaign_service import CampaignService
 from app.services.caption_service import caption_problems, compose_post_text
-from app.services.clip_review_service import advance_clip_status, assert_publishable
+from app.services.clip_review_service import ReviewDecision, advance_clip_status, approve_clip, assert_publishable
 from app.timeutil import iso, now_iso, parse_dt, utcnow
 from app.validation import redact_with_config, validate_post_url
 
@@ -169,6 +169,25 @@ class PublishingService:
             advance_clip_status(job_id, clip_index, ClipStatus.SCHEDULED, "Sent to Buffer")
             self._notify_scheduled(job_id, clip, succeeded)
         return {"results": results}
+
+    async def post_everywhere(self, job_id: str, clip_index: int, acknowledge_warnings: bool = False) -> Dict[str, Any]:
+        """One click: approve the clip and queue it on every connected channel its campaign allows."""
+        cfg = load_config()
+        if not cfg.buffer_api_key:
+            raise ValidationError("Add your Buffer API key in Settings to post.")
+        job = job_store.load_job(job_id)
+        clip = job_store.get_clip(job, clip_index)
+        allowed = (CampaignService(self.db).find(job.get("campaign_id")) or {}).get("allowed_platforms") or []
+        try:
+            channels = [describe_channel(ch) for ch in await buffer_client.fetch_channels(cfg.buffer_api_key)]
+        except Exception as exc:  # noqa: BLE001
+            raise ValidationError(f"Could not load Buffer channels: {redact_with_config(exc)}")
+        targets = [PublishTarget(channel_id=ch["id"]) for ch in channels if ch["supported"] and (not allowed or ch["platform"] in allowed)]
+        if not targets:
+            raise ValidationError("No connected Buffer channel can be used for this clip.")
+        if clip["status"] not in ClipStatus.PUBLISHABLE:
+            approve_clip(job_id, clip_index, ReviewDecision(note="Posted with one click", acknowledge_warnings=acknowledge_warnings))
+        return await self.publish(job_id, clip_index, PublishClipRequest(targets=targets))
 
     async def _ensure_asset(self, job_id: str, clip_index: int, clip: Dict[str, Any], clip_path,
                             api_key: str, org_id: str, items: List[Dict[str, Any]]) -> Optional[str]:

@@ -37,6 +37,8 @@ class RerenderRequest(BaseModel):
     end_seconds: Optional[float] = None
     framing: Optional[str] = Field(default=None, pattern="^(crop|blur)$")
     burn_captions: Optional[bool] = None
+    music: Optional[bool] = None
+    hook_text: Optional[str] = Field(default=None, max_length=70)
 
 
 def _campaign(job: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -143,6 +145,10 @@ def request_rerender(job_id: str, clip_index: int, req: RerenderRequest) -> Dict
             clip["framing"] = req.framing
         if req.burn_captions is not None:
             clip["burn_captions"] = req.burn_captions
+        if req.music is not None:
+            clip["music"] = req.music
+        if req.hook_text is not None:
+            clip["edit"]["hook_text"] = req.hook_text.strip()
         clip["render_status"] = "rendering"
         clip["render_error"] = None
         clip["buffer_assets"] = {}  # the uploaded copy no longer matches the clip

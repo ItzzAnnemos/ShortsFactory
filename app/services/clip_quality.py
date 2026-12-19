@@ -11,11 +11,13 @@ import math
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from app.video_processor import SubtitleCue
+from app.video_processor import SubtitleCue, ends_sentence, timed_words
 
 MIN_CLIP_SECONDS = 5.0
 DUPLICATE_OVERLAP_RATIO = 0.5  # >= 50% of the shorter clip overlapping => same moment
-_TERMINAL = (".", "!", "?", "…", '"')
+SNAP_WINDOW_SECONDS = 5.0  # how far a clip edge may move to reach a sentence edge
+SENTENCE_PAUSE_SECONDS = 0.3  # pauses mark sentence edges, but only in captions without punctuation
+MAX_WORDS_PER_SENTENCE = 40  # fewer sentence endings than this means the captions are not punctuated
 # Openers that usually refer back to something said earlier in the source video.
 _CONTEXT_OPENERS = {
     "and", "but", "so", "because", "or", "which", "that", "then", "also", "plus", "anyway",
@@ -95,34 +97,74 @@ def remove_overlaps(clips: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[str, Any
     return kept, dropped
 
 
+def sentence_ends(words: Sequence[SubtitleCue]) -> List[bool]:
+    """For each word, whether it finishes a sentence."""
+    ends = [ends_sentence(w.text) for w in words]
+    if sum(ends) * MAX_WORDS_PER_SENTENCE < len(words):
+        ends = [e or nxt.start - w.end >= SENTENCE_PAUSE_SECONDS for e, w, nxt in zip(ends, words, words[1:])] + [True]
+    if ends:
+        ends[-1] = True
+    return ends
+
+
+def snap_to_sentences(
+    clip: Dict[str, Any],
+    words: Sequence[SubtitleCue],
+    min_duration: Optional[float] = None,
+    max_duration: Optional[float] = None,
+) -> None:
+    """Move the clip's edges to the nearest sentence edges, keeping it within the allowed length.
+
+    An edge with no sentence edge within SNAP_WINDOW_SECONDS stays where it is (and gets flagged later).
+    """
+    start, end = clip["start_seconds"], clip["end_seconds"]
+    length = end - start
+    shortest = min(min_duration or MIN_CLIP_SECONDS, length)
+    longest = max(max_duration or length + 2 * SNAP_WINDOW_SECONDS, length)
+
+    # Staying put costs a full window, so any reachable sentence edge is preferred.
+    starts, ends = [(SNAP_WINDOW_SECONDS, start)], [(SNAP_WINDOW_SECONDS, end)]
+    finishes = sentence_ends(words)
+    for i, w in enumerate(words):
+        if abs(w.start - start) <= SNAP_WINDOW_SECONDS and (i == 0 or finishes[i - 1]):
+            # A little lead-in so the first sound isn't clipped, without reaching into the previous word.
+            lead = min(0.1, max(0.0, w.start - words[i - 1].start - 0.1)) if i else min(0.1, w.start)
+            starts.append((abs(w.start - start), w.start - lead))
+        if abs(w.end - end) <= SNAP_WINDOW_SECONDS and finishes[i]:
+            ends.append((abs(w.end - end), w.end))
+    options = [(cs + ce, s, e) for cs, s in starts for ce, e in ends if shortest <= e - s <= longest + 0.1]
+    if not options:
+        return
+    _, start, end = min(options)
+    clip["start_seconds"], clip["end_seconds"] = round(start, 2), round(end, 2)
+    clip["duration"] = round(end - start, 1)
+
+
 def detect_context_issues(clip: Dict[str, Any], cues: Sequence[SubtitleCue]) -> List[Dict[str, str]]:
     """Flag clips that start mid-sentence, open with a back-reference, or end before the conclusion."""
     flags: List[Dict[str, str]] = []
     if not cues:
         return flags
     start, end = clip["start_seconds"], clip["end_seconds"]
-    inside = [c for c in cues if c.end > start + 0.05 and c.start < end - 0.05]
+    words = timed_words(cues)
+    # 0.15s tolerance: snapped clips start up to 0.1s before their first word.
+    inside = [i for i, w in enumerate(words) if w.end > start + 0.15 and w.start < end - 0.05]
     if not inside:
         return flags
     first, last = inside[0], inside[-1]
-    prev = next((c for c in reversed(cues) if c.end <= first.start + 0.01 and c is not first), None)
+    finishes = sentence_ends(words)
 
-    cuts_into_cue = first.start < start - 0.35
-    prev_unfinished = prev is not None and not prev.text.strip().endswith(_TERMINAL) and (first.start - prev.end) < 0.3
-    if cuts_into_cue or prev_unfinished:
+    if words[first].start < start - 0.35 or (first > 0 and not finishes[first - 1]):
         flags.append({"code": "mid_sentence_start", "message": "May begin mid-sentence (previous sentence is not finished)."})
 
-    first_word = next(iter(_words(first.text)), "")
+    first_word = next(iter(_words(words[first].text)), "")
     if first_word in _CONTEXT_OPENERS:
         flags.append({
             "code": "needs_prior_context",
             "message": f"Opens with '{first_word}', which may refer to something said earlier in the video.",
         })
 
-    nxt = next((c for c in cues if c.start >= last.end - 0.01 and c is not last), None)
-    cuts_out_of_cue = last.end > end + 0.35
-    unfinished = not last.text.strip().endswith(_TERMINAL) and nxt is not None and (nxt.start - last.end) < 0.3
-    if cuts_out_of_cue or unfinished:
+    if words[last].end > end + 0.35 or not finishes[last]:
         flags.append({"code": "incomplete_ending", "message": "May end before the thought or punchline is finished."})
     return flags
 
@@ -151,13 +193,14 @@ def score_and_rank(
     clips: List[Dict[str, Any]],
     cues: Sequence[SubtitleCue],
     campaign: Optional[Dict[str, Any]],
+    edited: bool = False,
 ) -> List[Dict[str, Any]]:
     """Fill the extended score breakdown, campaign suitability and a selection explanation."""
     terms = campaign_terms(campaign)
     for clip in clips:
         scores = clip.setdefault("scores", {})
         flags = clip.setdefault("quality_flags", [])
-        flags.extend(detect_context_issues(clip, cues))
+        flags.extend(f for f in detect_context_issues(clip, cues) if not (edited and f["code"] == "mid_sentence_start"))
         codes = {f["code"] for f in flags}
 
         heuristic_context = 95 - 30 * ("mid_sentence_start" in codes) - 20 * ("needs_prior_context" in codes) \
@@ -220,11 +263,20 @@ def refine_clips(
     cues: Sequence[SubtitleCue],
     campaign: Optional[Dict[str, Any]],
     num_clips: Optional[int] = None,
+    min_duration: Optional[float] = None,
+    max_duration: Optional[float] = None,
+    edited: bool = False,
 ) -> Tuple[List[Dict[str, Any]], List[str]]:
-    """Full post-processing pipeline. Returns (ranked clips, human-readable notes about dropped clips)."""
+    """Full post-processing pipeline. Returns (ranked clips, human-readable notes about dropped clips).
+
+    ``edited`` clips had their first and last words chosen deliberately, so their edges stay put.
+    """
     kept, dropped = validate_timestamps(clips, video_duration)
+    words = timed_words(cues)
+    for clip in kept if not edited else []:
+        snap_to_sentences(clip, words, min_duration, max_duration)
     kept, dup_dropped = remove_overlaps(kept)
-    ranked = score_and_rank(kept, cues, campaign)
+    ranked = score_and_rank(kept, cues, campaign, edited)
     if num_clips:
         ranked = ranked[:num_clips]
     return ranked, dropped + dup_dropped

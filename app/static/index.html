@@ -14,7 +14,7 @@
         <div class="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-violet-500 to-fuchsia-600 font-bold text-white shadow-lg shadow-violet-500/20">SF</div>
         <div>
           <h1 class="text-lg font-bold tracking-tight text-white">ShortsFactory</h1>
-          <p class="text-xs text-zinc-400">Clip → Review → Publish → Submit → Earn</p>
+          <p class="text-xs text-zinc-400">Paste a link → watch → post</p>
         </div>
       </div>
       <nav class="flex flex-wrap gap-1 text-xs" id="tabNav">
@@ -47,19 +47,21 @@
               <label class="lbl">Source video URL</label>
               <div class="flex gap-2">
                 <input id="youtubeUrl" type="url" required oninput="checkJobSource()" placeholder="https://www.youtube.com/watch?v=..." class="inp flex-1 !py-2.5 !text-sm" />
-                <button id="submitBtn" type="submit" class="btn-primary !py-2.5">Extract Shorts</button>
+                <button id="submitBtn" type="submit" class="btn-primary !py-2.5">Make Shorts</button>
               </div>
             </div>
           </div>
           <div id="campaignInfo" class="hidden rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 text-xs text-zinc-300"></div>
           <div id="sourceWarning" class="hidden rounded-xl border p-3 text-xs"></div>
 
-          <div class="grid grid-cols-2 gap-3 sm:grid-cols-5">
+          <details>
+            <summary class="text-xs text-zinc-400 hover:text-zinc-200">Options (the defaults work well)</summary>
+          <div class="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-6">
             <div>
               <label class="lbl">Clips to Extract</label>
               <select id="numClips" class="inp">
-                <option value="3">Top 3 Clips</option><option value="5" selected>Top 5 Clips</option>
-                <option value="8">Top 8 Clips</option><option value="10">Top 10 Clips</option>
+                <option value="3">Up to 3</option><option value="5" selected>Up to 5</option>
+                <option value="8">Up to 8</option><option value="10">Up to 10</option>
               </select>
             </div>
             <div>
@@ -73,21 +75,26 @@
             <div>
               <label class="lbl">9:16 Framing</label>
               <select id="framingMode" class="inp">
-                <option value="crop" selected>Center Crop (Talking Head)</option>
-                <option value="blur">Blurred BG (Screen/Wide)</option>
+                <option value="crop" selected>Follow the speaker</option>
+                <option value="blur">Whole picture, blurred edges</option>
               </select>
             </div>
             <div>
               <label class="lbl">Burn-in Captions</label>
               <select id="burnCaptions" class="inp">
-                <option value="true" selected>On (Opus Style)</option><option value="false">Off</option>
+                <option value="true" selected>On</option><option value="false">Off</option>
               </select>
+            </div>
+            <div>
+              <label class="lbl">Background Music</label>
+              <select id="addMusic" class="inp"><option value="true" selected>On</option><option value="false">Off</option></select>
             </div>
             <div class="col-span-2 sm:col-span-1">
               <label class="lbl">Topic Focus (Optional)</label>
               <input id="topicFocus" type="text" placeholder="defaults to campaign niche" class="inp" />
             </div>
           </div>
+          </details>
         </form>
 
         <div id="progressBox" class="mt-5 hidden rounded-xl border border-zinc-800 bg-zinc-900/70 p-4">

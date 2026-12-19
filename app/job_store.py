@@ -80,6 +80,8 @@ def normalize_clip(clip: Dict[str, Any]) -> Dict[str, Any]:
     clip.setdefault("render_error", None)
     clip.setdefault("framing", None)
     clip.setdefault("burn_captions", None)
+    clip.setdefault("edit", {})  # on-screen headline, emphasis words, emoji and music mood
+    clip.setdefault("music", True)
     clip.setdefault("buffer_assets", {})  # Buffer organization id -> uploaded asset id
     clip.setdefault("published_posts", [])
     clip.setdefault("review_history", [])

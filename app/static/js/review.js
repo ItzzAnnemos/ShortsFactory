@@ -83,8 +83,9 @@ function renderResults(job) {
   }
   const warnEl = document.getElementById('analysisWarnings');
   const dropped = job.analysis_warnings || [];
-  warnEl.classList.toggle('hidden', !dropped.length);
-  warnEl.textContent = dropped.length ? `Discarded ${dropped.length} candidate(s): ${dropped.join('; ')}` : '';
+  const notes = [job.analysis_notice, dropped.length ? `Discarded ${dropped.length} candidate(s): ${dropped.join('; ')}` : ''].filter(Boolean);
+  warnEl.classList.toggle('hidden', !notes.length);
+  warnEl.textContent = notes.join(' ');
 
   const grid = document.getElementById('clipsGrid');
   grid.innerHTML = '';
@@ -132,6 +133,7 @@ function clipCardHtml(job, clip, idx) {
   const captions = clip.platform_captions || {};
   const platforms = Object.keys(captions);
   const warnings = clip.compliance_warnings || [];
+  const serious = warnings.filter(w => w.severity === 'high');
   const rendering = clip.render_status === 'rendering';
   const locked = !['generated', 'in_review', 'approved', 'rejected', 'failed'].includes(clip.status);
   const canReview = REVIEWABLE.includes(clip.status) && clip.render_status === 'ready';
@@ -154,7 +156,7 @@ function clipCardHtml(job, clip, idx) {
     <div class="lg:col-span-8 space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex flex-wrap items-center gap-2">
-          <span class="rounded-full bg-zinc-800 px-2.5 py-0.5 text-[11px] font-semibold text-zinc-300">#${clip.rank}</span>
+          <span class="rounded-full bg-zinc-800 px-2.5 py-0.5 text-[11px] font-semibold text-zinc-300">${idx === 0 ? 'Best pick' : `#${clip.rank}`}</span>
           <h3 class="text-base font-bold text-white">${escapeHtml(clip.title)}</h3>
           <span class="pill ${CLIP_STATUS_STYLE[clip.status] || ''}">${escapeHtml(clip.status.replace('_', ' '))}</span>
         </div>
@@ -164,6 +166,16 @@ function clipCardHtml(job, clip, idx) {
         </div>
       </div>
 
+      <p class="text-sm leading-relaxed text-zinc-300">${escapeHtml(clip.reasoning)}</p>
+      <div class="whitespace-pre-line rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 text-xs text-zinc-300">${escapeHtml(clip.social_caption)}</div>
+      ${serious.length ? `<ul class="text-xs">${serious.map(w => `<li class="${SEVERITY_STYLE.high}">• ${escapeHtml(w.message)}</li>`).join('')}</ul>` : ''}
+      ${postButtonHtml(job, clip, idx)}
+      <div id="postStatus-${idx}" class="space-y-1 text-xs"></div>
+      <div id="pubList-${idx}" class="space-y-2"></div>
+
+      <details class="rounded-xl border border-zinc-800 p-3">
+      <summary class="text-xs text-zinc-400 hover:text-zinc-200">More: edit, trim, schedule, scores</summary>
+      <div class="mt-3 space-y-4">
       <div class="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
         ${renderSubScore('Hook', s.hook_strength)}${renderSubScore('Flow', s.flow)}${renderSubScore('Value', s.value)}${renderSubScore('Shareable', s.shareability)}
         ${renderSubScore('Opening impact', s.opening_impact)}${renderSubScore('Context', s.context_completeness)}
@@ -178,7 +190,7 @@ function clipCardHtml(job, clip, idx) {
         ${warnings.length ? `<ul class="space-y-0.5 text-[11px]">${warnings.map(w => `<li class="${SEVERITY_STYLE[w.severity] || ''}">• ${escapeHtml(w.message)}</li>`).join('')}</ul>` : '<p class="text-[11px] text-zinc-500">No automatic warnings.</p>'}
       </div>
 
-      <details class="rounded-xl border border-zinc-800 bg-zinc-900/40 p-3" ${clip.status === 'generated' || clip.status === 'in_review' ? 'open' : ''}>
+      <details class="rounded-xl border border-zinc-800 bg-zinc-900/40 p-3">
         <summary class="text-xs font-semibold text-zinc-200">✎ Title, captions & notes</summary>
         <div class="mt-3 space-y-2">
           <div><label class="lbl">Title</label><input id="title-${idx}" class="inp" value="${escapeHtml(clip.title)}" /></div>
@@ -195,8 +207,10 @@ function clipCardHtml(job, clip, idx) {
         <div class="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
           <div><label class="lbl">Start (s)</label><input id="start-${idx}" type="number" step="0.1" min="0" class="inp" value="${clip.start_seconds}" ${locked ? 'disabled' : ''}/></div>
           <div><label class="lbl">End (s)</label><input id="end-${idx}" type="number" step="0.1" min="0" class="inp" value="${clip.end_seconds}" ${locked ? 'disabled' : ''}/></div>
-          <div><label class="lbl">Framing</label><select id="framing-${idx}" class="inp" ${locked ? 'disabled' : ''}><option value="crop" ${clip.framing === 'crop' ? 'selected' : ''}>Center crop</option><option value="blur" ${clip.framing === 'blur' ? 'selected' : ''}>Blurred BG</option></select></div>
+          <div><label class="lbl">Framing</label><select id="framing-${idx}" class="inp" ${locked ? 'disabled' : ''}><option value="crop" ${clip.framing === 'crop' ? 'selected' : ''}>Follow speaker</option><option value="blur" ${clip.framing === 'blur' ? 'selected' : ''}>Whole picture</option></select></div>
           <div><label class="lbl">Burned captions</label><select id="burn-${idx}" class="inp" ${locked ? 'disabled' : ''}><option value="true" ${clip.burn_captions ? 'selected' : ''}>On</option><option value="false" ${!clip.burn_captions ? 'selected' : ''}>Off</option></select></div>
+          <div><label class="lbl">Music</label><select id="music-${idx}" class="inp" ${locked ? 'disabled' : ''}><option value="true" ${clip.music ? 'selected' : ''}>On</option><option value="false" ${!clip.music ? 'selected' : ''}>Off</option></select></div>
+          <div class="col-span-2"><label class="lbl">Opening headline</label><input id="hook-${idx}" maxlength="70" class="inp" value="${escapeHtml((clip.edit || {}).hook_text || '')}" ${locked ? 'disabled' : ''}/></div>
           <div class="flex items-end"><button onclick="rerenderClip(${idx})" class="btn-secondary w-full" ${locked || rendering ? 'disabled' : ''}>Re-render</button></div>
         </div>
         <p class="mt-2 text-[11px] text-zinc-500">Source duration: ${(job.video_meta && job.video_meta.duration) || '?'}s. Re-rendering an approved clip sends it back to review.</p>
@@ -212,9 +226,45 @@ function clipCardHtml(job, clip, idx) {
         <div class="flex items-center justify-between"><span class="text-xs font-semibold text-zinc-200">Publish via Buffer</span>
           <span class="text-[11px] text-zinc-500">${publishable ? 'Per-platform captions above are used' : 'Approve the clip to enable publishing'}</span></div>
         ${publishable ? publishPanelHtml(idx, clip) : ''}
-        <div id="pubList-${idx}" class="space-y-2"></div>
       </div>
+      </div>
+      </details>
     </div>`;
+}
+
+const PLATFORM_NAMES = { youtube: 'YouTube', tiktok: 'TikTok', instagram: 'Instagram' };
+
+function postButtonHtml(job, clip, idx) {
+  if (['scheduled', 'published', 'submission_required', 'submitted', 'verified'].includes(clip.status)) return '';
+  if (!bufferChannels.length) return '<p class="text-xs text-amber-300">Add your Buffer API key in Settings to post from here.</p>';
+  const allowed = (job.campaign_snapshot && job.campaign_snapshot.allowed_platforms) || [];
+  const names = [...new Set(bufferChannels.filter(c => c.supported && (!allowed.length || allowed.includes(c.platform))).map(c => PLATFORM_NAMES[c.platform]))];
+  if (!names.length) return '<p class="text-xs text-amber-300">None of your Buffer channels can be used for this campaign.</p>';
+  return `<button id="postBtn-${idx}" onclick="postClip(${idx})" class="btn-primary w-full !py-3 !text-sm" ${clip.render_status === 'ready' ? '' : 'disabled'}>Post to ${names.join(', ')}</button>`;
+}
+
+async function postClip(idx, acknowledge = false) {
+  const btn = document.getElementById(`postBtn-${idx}`);
+  const status = document.getElementById(`postStatus-${idx}`);
+  btn.disabled = true;
+  status.innerHTML = '<span class="text-zinc-400">Uploading and adding to your Buffer queue…</span>';
+  try {
+    const data = await api(`/api/jobs/${currentJobId}/clips/${idx}/post`, { method: 'POST', body: { acknowledge_warnings: acknowledge } });
+    const failed = data.results.filter(r => !r.ok && !r.duplicate);
+    await reloadJobCard(idx);
+    document.getElementById(`postStatus-${idx}`).innerHTML = failed.map(r => `<div class="text-rose-400">✕ ${escapeHtml(r.channel_name || r.channel_id)}: ${escapeHtml(r.error)}</div>`).join('');
+    if (!failed.length) toast('Added to your Buffer queue', 'ok');
+    refreshBadges();
+  } catch (err) {
+    btn.disabled = false;
+    status.innerHTML = '';
+    if (err.body && err.body.confirmation_required === 'compliance_warnings') {
+      openModal('Post despite serious warnings?', `<p class="text-amber-300">${escapeHtml(err.message)}</p>`,
+        `<button onclick="closeModal()" class="btn-secondary">Cancel</button><button onclick="closeModal(); postClip(${idx}, true)" class="btn-danger">Post anyway</button>`);
+      return;
+    }
+    status.innerHTML = `<span class="text-rose-400">${escapeHtml(err.message)}</span>`;
+  }
 }
 
 function publishPanelHtml(idx, clip) {
@@ -303,6 +353,8 @@ async function rerenderClip(idx) {
       end_seconds: Number(document.getElementById(`end-${idx}`).value),
       framing: document.getElementById(`framing-${idx}`).value,
       burn_captions: document.getElementById(`burn-${idx}`).value === 'true',
+      music: document.getElementById(`music-${idx}`).value === 'true',
+      hook_text: document.getElementById(`hook-${idx}`).value,
     } });
     await reloadJobCard(idx);
     watchRerender(idx);
@@ -356,6 +408,7 @@ async function loadPublications(idx) {
   const el = document.getElementById(`pubList-${idx}`);
   if (!el) return;
   const data = await api(`/api/publishing?job_id=${currentJobId}&clip_index=${idx}`).catch(() => ({ publications: [] }));
+  autoCheckPublications(data.publications, idx);
   el.innerHTML = data.publications.map(p => `
     <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-xs">
       <div class="space-y-0.5">
@@ -373,6 +426,14 @@ async function loadPublications(idx) {
           <button onclick="markPublicationFailed('${p.id}', ${idx})" class="btn-danger">Mark failed</button>` : ''}
       </div>
     </div>`).join('');
+}
+
+const autoChecked = new Set();
+
+/* Once a queued post's time has passed, ask Buffer by ourselves whether it went live. */
+function autoCheckPublications(publications, idx) {
+  const due = publications.filter(p => ['queued', 'scheduled'].includes(p.status) && p.scheduled_at && new Date(p.scheduled_at) < new Date() && !autoChecked.has(p.id));
+  due.forEach(p => { autoChecked.add(p.id); refreshPublication(p.id, idx); });
 }
 
 async function refreshPublication(id, idx) {

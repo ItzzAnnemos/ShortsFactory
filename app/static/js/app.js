@@ -187,6 +187,7 @@ async function submitJob(e, acknowledge = false, acknowledgeLong = false) {
         max_duration: maxDur,
         framing: document.getElementById('framingMode').value,
         burn_captions: document.getElementById('burnCaptions').value === 'true',
+        music: document.getElementById('addMusic').value === 'true',
         topic_focus: document.getElementById('topicFocus').value.trim(),
         campaign_id: campaignId,
         acknowledge_source_warning: acknowledge,

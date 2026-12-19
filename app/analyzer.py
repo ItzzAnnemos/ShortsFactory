@@ -393,6 +393,7 @@ def analyze_video(
             transcript_fallback=transcript,
             video_duration=video_duration,
             campaign_context=campaign_context,
+            heatmap=heatmap,
         )
 
     if provider == "groq":

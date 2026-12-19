@@ -7,7 +7,7 @@ import subprocess
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from app.config import DOWNLOADS_DIR
 
@@ -17,6 +17,8 @@ class SubtitleCue:
     start: float
     end: float
     text: str
+    # (spoken time, word) pairs when the subtitle file has word-level timing (YouTube auto-captions).
+    words: List[Tuple[float, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -289,6 +291,69 @@ def _parse_vtt_timestamp(ts: str) -> float:
     return float(parts[0])
 
 
+_VTT_TIME_RE = re.compile(r"(\d{1,2}:?\d{2}:\d{2}\.\d{3})\s*-->\s*(\d{1,2}:?\d{2}:\d{2}\.\d{3})")
+_VTT_WORD_RE = re.compile(r"<(\d{1,2}:\d{2}:\d{2}\.\d{3})>")
+MAX_WORD_SECONDS = 1.2  # a longer "word" is really a word followed by silence
+
+
+def _clean_caption_text(text: str) -> str:
+    """Strip tags, speaker markers (>>) and sound labels ([laughter]); show censored words as ****."""
+    text = html.unescape(re.sub(r"<[^>]+>", "", text)).replace("\xa0", " ")
+    text = re.sub(r"\[\s*__\s*\]", "****", text)
+    text = re.sub(r"\[[^\]]*\]", " ", text)
+    return re.sub(r"\s+", " ", re.sub(r">+\s*", "", text)).strip()
+
+
+def _parse_word_timed_cues(lines: List[str]) -> List[SubtitleCue]:
+    """Parse YouTube auto-captions, where each line scrolls up and is repeated in the following cue."""
+    cues: List[SubtitleCue] = []
+    previous_line = None
+    i = 0
+    while i < len(lines):
+        m = _VTT_TIME_RE.search(lines[i])
+        i += 1
+        if not m:
+            continue
+        start, end = _parse_vtt_timestamp(m.group(1)), _parse_vtt_timestamp(m.group(2))
+        while i < len(lines) and lines[i] != "":
+            line = lines[i]
+            i += 1
+            text = _clean_caption_text(line)
+            raw_text = re.sub(r"<[^>]+>", "", line).strip()
+            if not raw_text or (raw_text == previous_line and "<c>" not in line):
+                continue  # blank, or the previous line scrolled up
+            previous_line = raw_text
+            # "first<t1><c> second</c><t2><c> third</c>" -> [first, t1, second, t2, third]
+            parts = _VTT_WORD_RE.split(line)
+            timed = [(start, parts[0])] + [(_parse_vtt_timestamp(t), w) for t, w in zip(parts[1::2], parts[2::2])]
+            words = [(t, w) for t, chunk in timed for w in _clean_caption_text(chunk).split()]
+            if text and words:
+                cues.append(SubtitleCue(start=words[0][0], end=min(end, words[-1][0] + MAX_WORD_SECONDS), text=text, words=words))
+    for cur, nxt in zip(cues, cues[1:]):
+        cur.end = max(cur.words[-1][0] + 0.05, min(cur.end, nxt.start))
+    return cues
+
+
+def timed_words(cues: Sequence[SubtitleCue]) -> List[SubtitleCue]:
+    """Flatten cues into one entry per word. Without word timing, words are spread evenly over the cue."""
+    out: List[SubtitleCue] = []
+    for cue in cues:
+        tokens = cue.words
+        if not tokens:
+            split = cue.text.split()
+            tokens = [(cue.start + (cue.end - cue.start) * k / len(split), w) for k, w in enumerate(split)]
+        for k, (start, word) in enumerate(tokens):
+            end = tokens[k + 1][0] if k + 1 < len(tokens) else cue.end
+            if cue.words:
+                end = min(end, start + MAX_WORD_SECONDS)
+            out.append(SubtitleCue(start=start, end=max(end, start), text=word))
+    return out
+
+
+def ends_sentence(text: str) -> bool:
+    return text.rstrip("\"'”’)").endswith((".", "!", "?", "…"))
+
+
 def parse_vtt_to_cues(vtt_path: Optional[Path]) -> List[SubtitleCue]:
     """Parse a VTT file into deduplicated, clean SubtitleCues."""
     if not vtt_path or not vtt_path.exists():
@@ -296,21 +361,20 @@ def parse_vtt_to_cues(vtt_path: Optional[Path]) -> List[SubtitleCue]:
 
     raw = vtt_path.read_text(encoding="utf-8", errors="ignore")
     lines = raw.splitlines()
+    if "<c>" in raw:
+        return _parse_word_timed_cues(lines)
     cues: List[SubtitleCue] = []
-    time_re = re.compile(r"(\d{1,2}:?\d{2}:\d{2}\.\d{3})\s*-->\s*(\d{1,2}:?\d{2}:\d{2}\.\d{3})")
 
     i = 0
     while i < len(lines):
-        m = time_re.search(lines[i])
+        m = _VTT_TIME_RE.search(lines[i])
         if m:
             start = _parse_vtt_timestamp(m.group(1))
             end = _parse_vtt_timestamp(m.group(2))
             i += 1
             text_lines: List[str] = []
             while i < len(lines) and lines[i].strip():
-                cleaned = re.sub(r"<[^>]+>", "", lines[i])
-                cleaned = html.unescape(cleaned)
-                cleaned = re.sub(r">+\s*", "", cleaned).strip()
+                cleaned = _clean_caption_text(lines[i])
                 if cleaned:
                     text_lines.append(cleaned)
                 i += 1
@@ -331,251 +395,3 @@ def parse_vtt_to_cues(vtt_path: Optional[Path]) -> List[SubtitleCue]:
 def format_transcript_for_llm(cues: List[SubtitleCue]) -> str:
     """Format subtitle cues into a compact timestamped transcript for Gemini fallback."""
     return "\n".join(f"[{c.start:.1f}s - {c.end:.1f}s] {c.text}" for c in cues)
-
-
-def _chunk_cues_for_shorts(cues: List[SubtitleCue], clip_start: float, clip_end: float, max_words: int = 5) -> List[SubtitleCue]:
-    """Slice and split cues into punchy 3-5 word chunks relative to clip_start."""
-    chunked: List[SubtitleCue] = []
-    for cue in cues:
-        if cue.end <= clip_start or cue.start >= clip_end:
-            continue
-        rel_start = max(0.0, cue.start - clip_start)
-        rel_end = min(clip_end - clip_start, cue.end - clip_start)
-        if rel_end - rel_start < 0.1:
-            continue
-
-        words = cue.text.split()
-        if not words:
-            continue
-        if len(words) <= max_words:
-            chunked.append(SubtitleCue(start=rel_start, end=rel_end, text=cue.text))
-        else:
-            total_dur = rel_end - rel_start
-            num_chunks = (len(words) + max_words - 1) // max_words
-            chunk_dur = total_dur / num_chunks
-            for idx in range(num_chunks):
-                sub_words = words[idx * max_words : (idx + 1) * max_words]
-                c_start = rel_start + idx * chunk_dur
-                c_end = rel_start + (idx + 1) * chunk_dur
-                chunked.append(SubtitleCue(start=c_start, end=c_end, text=" ".join(sub_words)))
-    return chunked
-
-
-def _format_ass_time(seconds: float) -> str:
-    seconds = max(0.0, seconds)
-    h = int(seconds // 3600)
-    m = int((seconds % 3600) // 60)
-    s = int(seconds % 60)
-    cs = int(round((seconds - int(seconds)) * 100))
-    if cs >= 100:
-        cs = 99
-    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
-
-
-def generate_ass_subtitles(cues: List[SubtitleCue], clip_start: float, clip_end: float, ass_path: Path) -> Optional[Path]:
-    """Generate an OpusClip-style ASS subtitle file for a 1080x1920 vertical clip."""
-    chunks = _chunk_cues_for_shorts(cues, clip_start, clip_end, max_words=5)
-    if not chunks:
-        return None
-
-    header = """[Script Info]
-ScriptType: v4.00+
-PlayResX: 1080
-PlayResY: 1920
-WrapStyle: 0
-ScaledBorderAndShadow: yes
-
-[V4+ Styles]
-Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,Arial,74,&H0000E5FF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,5,3,2,60,60,340,1
-
-[Events]
-Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-"""
-    events = []
-    for c in chunks:
-        safe_text = c.text.upper().replace("{", "(").replace("}", ")")
-        events.append(f"Dialogue: 0,{_format_ass_time(c.start)},{_format_ass_time(c.end)},Default,,0,0,0,,{safe_text}")
-
-    ass_path.write_text(header + "\n".join(events) + "\n", encoding="utf-8")
-    return ass_path
-
-
-def _ffmpeg_has_ass() -> bool:
-    proc = subprocess.run(["ffmpeg", "-filters"], capture_output=True, text=True)
-    return " ass " in proc.stdout or "\tass " in proc.stdout
-
-
-def _load_caption_font(size: int = 58):
-    from PIL import ImageFont
-
-    candidates = [
-        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
-        "/System/Library/Fonts/Helvetica.ttc",
-        "/Library/Fonts/Arial Bold.ttf",
-    ]
-    for path in candidates:
-        if Path(path).exists():
-            try:
-                return ImageFont.truetype(path, size=size)
-            except Exception:
-                continue
-    return ImageFont.load_default()
-
-
-def _render_caption_pngs(
-    cues: List[SubtitleCue],
-    clip_start: float,
-    clip_end: float,
-    out_dir: Path,
-) -> List[Tuple[float, float, Path]]:
-    """Render transparent 1080x280 PNG caption cards for ffmpeg overlay (works without libass)."""
-    from PIL import Image, ImageDraw
-
-    chunks = _chunk_cues_for_shorts(cues, clip_start, clip_end, max_words=5)
-    if not chunks:
-        return []
-
-    out_dir.mkdir(parents=True, exist_ok=True)
-    font = _load_caption_font(56)
-    overlays: List[Tuple[float, float, Path]] = []
-
-    for idx, chunk in enumerate(chunks[:60]):  # cap filter graph size at 60 cards
-        text = chunk.text.upper().strip()
-        if not text:
-            continue
-        img = Image.new("RGBA", (1080, 280), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(img)
-
-        # Wrap into max 2 lines if wide
-        words = text.split()
-        lines: List[str] = []
-        cur = ""
-        for w in words:
-            test = f"{cur} {w}".strip()
-            bbox = draw.textbbox((0, 0), test, font=font, stroke_width=5)
-            if bbox[2] - bbox[0] > 940 and cur:
-                lines.append(cur)
-                cur = w
-            else:
-                cur = test
-        if cur:
-            lines.append(cur)
-        lines = lines[:2]
-
-        line_heights = []
-        line_widths = []
-        for ln in lines:
-            bb = draw.textbbox((0, 0), ln, font=font, stroke_width=5)
-            line_widths.append(bb[2] - bb[0])
-            line_heights.append(bb[3] - bb[1])
-
-        total_h = sum(line_heights) + max(0, len(lines) - 1) * 14
-        max_w = max(line_widths) if line_widths else 0
-
-        # Subtle rounded dark pill behind text
-        pill_pad_x, pill_pad_y = 32, 20
-        box_x0 = (1080 - max_w) // 2 - pill_pad_x
-        box_y0 = (280 - total_h) // 2 - pill_pad_y
-        box_x1 = (1080 + max_w) // 2 + pill_pad_x
-        box_y1 = (280 + total_h) // 2 + pill_pad_y
-        draw.rounded_rectangle([box_x0, box_y0, box_x1, box_y1], radius=24, fill=(10, 10, 14, 165))
-
-        y = (280 - total_h) // 2
-        for ln, lw, lh in zip(lines, line_widths, line_heights):
-            x = (1080 - lw) // 2
-            draw.text(
-                (x, y),
-                ln,
-                font=font,
-                fill=(255, 224, 51, 255),
-                stroke_width=5,
-                stroke_fill=(0, 0, 0, 255),
-            )
-            y += lh + 14
-
-        png_path = out_dir / f"cap_{idx}.png"
-        img.save(png_path, "PNG")
-        overlays.append((chunk.start, chunk.end, png_path))
-
-    return overlays
-
-
-def render_clip(
-    source_mp4: Path,
-    start_sec: float,
-    end_sec: float,
-    output_mp4: Path,
-    thumb_jpg: Path,
-    framing: str = "crop",
-    ass_path: Optional[Path] = None,
-    cues: Optional[List[SubtitleCue]] = None,
-) -> None:
-    """Cut and render a 1080x1920 vertical short with optional burned-in captions."""
-    duration = max(1.0, end_sec - start_sec)
-
-    if framing == "blur":
-        base_filter = (
-            "[0:v]split=2[bg][fg];"
-            "[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=25:5[bg_blur];"
-            "[fg]scale=1080:-2[fg_scaled];"
-            "[bg_blur][fg_scaled]overlay=(W-w)/2:(H-h)/2"
-        )
-    else:
-        # Default: center 9:16 crop
-        base_filter = "[0:v]scale=-2:1920,crop=1080:1920"
-
-    extra_inputs: List[str] = []
-    if ass_path and ass_path.exists() and _ffmpeg_has_ass():
-        escaped_ass = str(ass_path).replace("\\", "/").replace(":", "\\:")
-        vf_complex = f"{base_filter},ass='{escaped_ass}'[vout]"
-    elif cues:
-        cap_dir = output_mp4.parent / f".caps_{output_mp4.stem}"
-        overlays = _render_caption_pngs(cues, start_sec, end_sec, cap_dir)
-        if overlays:
-            filter_parts = [f"{base_filter}[v0]"]
-            prev = "v0"
-            for idx, (c_start, c_end, png_path) in enumerate(overlays):
-                extra_inputs.extend(["-i", str(png_path)])
-                nxt = "vout" if idx == len(overlays) - 1 else f"v{idx + 1}"
-                filter_parts.append(
-                    f"[{prev}][{idx + 1}:v]overlay=(W-w)/2:1340:enable='between(t,{c_start:.2f},{c_end:.2f})'[{nxt}]"
-                )
-                prev = nxt
-            vf_complex = ";".join(filter_parts)
-        else:
-            vf_complex = f"{base_filter}[vout]"
-    else:
-        vf_complex = f"{base_filter}[vout]"
-
-    _run([
-        "ffmpeg",
-        "-y",
-        "-ss", f"{start_sec:.2f}",
-        "-t", f"{duration:.2f}",
-        "-i", str(source_mp4),
-        *extra_inputs,
-        "-filter_complex", vf_complex,
-        "-map", "[vout]",
-        "-map", "0:a?",
-        "-c:v", "libx264",
-        "-preset", "fast",
-        "-crf", "22",
-        "-pix_fmt", "yuv420p",
-        "-c:a", "aac",
-        "-b:a", "128k",
-        "-movflags", "+faststart",
-        str(output_mp4),
-    ])
-
-    # Generate preview thumbnail 1s into the rendered clip
-    thumb_offset = min(1.0, duration / 2.0)
-    _run([
-        "ffmpeg",
-        "-y",
-        "-ss", f"{thumb_offset:.2f}",
-        "-i", str(output_mp4),
-        "-vframes", "1",
-        "-q:v", "3",
-        str(thumb_jpg),
-    ])

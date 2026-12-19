@@ -20,6 +20,15 @@ async def publish_clip(job_id: str, clip_index: int, req: PublishClipRequest) ->
     return await PublishingService().publish(job_id, clip_index, req)
 
 
+class PostEverywhere(BaseModel):
+    acknowledge_warnings: bool = False
+
+
+@router.post("/jobs/{job_id}/clips/{clip_index}/post")
+async def post_everywhere(job_id: str, clip_index: int, req: PostEverywhere) -> Dict[str, Any]:
+    return await PublishingService().post_everywhere(job_id, clip_index, req.acknowledge_warnings)
+
+
 @router.get("/publishing")
 def list_publications(job_id: str = "", clip_index: Optional[int] = None, campaign_id: str = "", status: str = "") -> Dict[str, Any]:
     return {"publications": PublishingService().list(job_id=job_id or None, clip_index=clip_index,

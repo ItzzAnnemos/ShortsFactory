@@ -9,13 +9,15 @@ This is the original ShortsFactory pipeline moved out of main.py. Changes:
 """
 from __future__ import annotations
 
-from pathlib import Path
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app import config, job_store
 from app.analyzer import analyze_video
 from app.config import load_config
+from app.gemini_analyzer import MAX_VIDEO_SECONDS, GeminiUnavailable, plain_reason
 from app.job_store import ClipStatus
 from app.services import clip_quality
 from app.services.campaign_service import CampaignService, analysis_context
@@ -28,15 +30,15 @@ from app.services.source_info import (
     human_duration,
     overall_download_progress,
 )
+from app.services.story_editor import edit_stories
+from app.shorts.composer import render_short
 from app.validation import redact_with_config
 from app.video_processor import (
     DownloadProgress,
     SubtitleCue,
     download_video_and_subs,
     fetch_video_metadata,
-    generate_ass_subtitles,
     parse_vtt_to_cues,
-    render_clip,
     transcribe_with_whisper,
 )
 
@@ -80,23 +82,17 @@ def load_source(job: Dict[str, Any]) -> Tuple[Path, List[SubtitleCue]]:
 
 
 def render_job_clip(job_id: str, clip: Dict[str, Any], source_mp4: Path, cues: List[SubtitleCue]) -> None:
-    """Render one clip's MP4 + thumbnail from its stored start/end/framing/captions settings."""
+    """Render one clip's MP4 + thumbnail from its stored settings."""
     out_dir = config.CLIPS_DIR / job_id
     out_dir.mkdir(parents=True, exist_ok=True)
-    number = clip["index"] + 1
-    ass_path: Optional[Path] = None
-    burn = bool(clip.get("burn_captions"))
-    if burn and cues:
-        ass_path = generate_ass_subtitles(cues, clip["start_seconds"], clip["end_seconds"], out_dir / f"clip_{number}.ass")
-    render_clip(
-        source_mp4=source_mp4,
-        start_sec=clip["start_seconds"],
-        end_sec=clip["end_seconds"],
-        output_mp4=out_dir / f"clip_{number}.mp4",
-        thumb_jpg=out_dir / f"clip_{number}.jpg",
-        framing=clip.get("framing") or "crop",
-        ass_path=ass_path,
-        cues=cues if burn else None,
+    name = f"clip_{clip['index'] + 1}"
+    render_short(
+        source_mp4, clip["start_seconds"], clip["end_seconds"], out_dir / f"{name}.mp4", out_dir / f"{name}.jpg", cues,
+        framing_mode=clip.get("framing") or "crop",
+        burn_captions=bool(clip.get("burn_captions")),
+        music=bool(clip.get("music", True)),
+        edit=clip.get("edit"),
+        music_folder=config.DATA_DIR / "music",
     )
 
 
@@ -122,6 +118,8 @@ def _clip_record(job_id: str, idx: int, clip: Dict[str, Any], opts: Dict[str, An
         "filename": mp4_name,
         "framing": opts.get("framing", "crop"),
         "burn_captions": bool(opts.get("burn_captions", True)),
+        "music": bool(opts.get("music", True)),
+        "edit": clip.get("edit") or {},
         "render_status": "pending",
         "status": ClipStatus.GENERATED,
     })
@@ -166,51 +164,75 @@ def run_pipeline(job_id: str) -> None:
         job = job_store.load_job(job_id)
         if not job.get("analysis_result"):
             _set(job_id, step=f"Analyzing video ({cfg.ai_provider}) for viral moments...", progress=48)
-            analysis, method = analyze_video(
-                cfg=cfg,
+            request = dict(
                 youtube_url=meta.get("webpage_url") or url,
                 video_title=meta["title"],
                 video_duration=meta["duration"],
                 cues=cues,
                 heatmap=meta.get("heatmap") or [],
                 tags=meta.get("tags") or [],
-                num_clips=opts["num_clips"],
+                num_clips=min(12, opts["num_clips"] * 2),  # extra candidates, so only the best survive
                 min_duration=opts["min_duration"],
                 max_duration=opts["max_duration"],
                 topic_focus=opts.get("topic_focus", ""),
                 campaign_context=analysis_context(campaign),
             )
-            raw = [c.model_dump() for c in analysis.clips]
-            ranked, dropped = clip_quality.refine_clips(
-                raw, video_duration=meta["duration"], cues=cues, campaign=campaign, num_clips=opts["num_clips"]
-            )
+            notice = None
+            try:
+                analysis, method = analyze_video(cfg=cfg, **request)
+            except GeminiUnavailable as exc:
+                notice = ("Gemini was unavailable, so the built-in rules picked these clips instead. "
+                          f"Start a new job later to try Gemini again. ({redact_with_config(exc)[:250]})")
+                analysis, method = analyze_video(cfg=cfg.model_copy(update={"ai_provider": "heuristic"}), **request)
+            if method == "gemini_transcript_fallback" and meta["duration"] <= MAX_VIDEO_SECONDS:
+                notice = ("Gemini could not watch this video, so it only read what is said. "
+                          "Moments without talking may be missed; a new job later may find better ones.")
+            limits = dict(min_duration=opts["min_duration"], max_duration=opts["max_duration"])
+            refine = dict(video_duration=meta["duration"], cues=cues, campaign=campaign, **limits)
+            ranked, dropped = clip_quality.refine_clips([c.model_dump() for c in analysis.clips], **refine)
+            if ranked and cues and method.startswith("gemini"):
+                _set(job_id, step="Checking each story and choosing the strongest opening...", progress=52)
+                try:
+                    ranked, rejected = edit_stories(cfg.gemini_api_key, cfg.gemini_model, meta["title"], ranked, cues,
+                                                    campaign_context=analysis_context(campaign), heatmap=meta.get("heatmap"), **limits)
+                    for clip in ranked:
+                        clip["quality_flags"] = []
+                        clip["scores"].pop("context_completeness", None)  # measured again on the new edges
+                    ranked, duplicates = clip_quality.refine_clips(ranked, edited=True, **refine)
+                    dropped += rejected + duplicates
+                except Exception as exc:  # noqa: BLE001 — the clips are still usable without this pass
+                    notice = f"The story check was skipped, so these clips are less polished. ({redact_with_config(plain_reason(exc))})"
+            ranked = ranked[: opts["num_clips"]]
             if not ranked:
                 raise RuntimeError("Analysis produced no valid clips. " + "; ".join(dropped[:5]))
             clips = [_clip_record(job_id, i, c, opts) for i, c in enumerate(ranked)]
             for clip in clips:
                 clip["platform_captions"] = build_platform_captions(clip, campaign)
             _set(job_id, analysis_result={"method": method, "dropped": dropped}, analysis_method=method,
-                 analysis_warnings=dropped, video_summary=analysis.video_summary, clips=clips)
+                 analysis_warnings=dropped, analysis_notice=notice, video_summary=analysis.video_summary, clips=clips)
             _mark_step(job_id, "analysis")
 
         # 4. Render (skips clips already rendered by a previous attempt)
         job = job_store.load_job(job_id)
         total = max(1, len(job["clips"]))
-        for clip in job["clips"]:
-            mp4 = config.CLIPS_DIR / job_id / clip["filename"]
-            if clip.get("render_status") == "ready" and mp4.exists():
-                continue
-            idx = clip["index"]
-            _set(job_id, step=f"Rendering vertical clip {idx + 1}/{total}: {clip['title']}", progress=55 + int(idx / total * 40))
-            render_job_clip(job_id, clip, source_mp4, cues)
-            _mark_clip_rendered(job_id, idx, campaign, job.get("source_check"))
+        waiting = [c for c in job["clips"]
+                   if not (c.get("render_status") == "ready" and (config.CLIPS_DIR / job_id / c["filename"]).exists())]
+        finished = total - len(waiting)
+        _set(job_id, step=f"Editing {len(waiting)} shorts: framing, captions and music...", progress=55 + int(finished / total * 40))
+        with ThreadPoolExecutor(max_workers=2) as pool:  # two at a time keeps the computer responsive
+            renders = {pool.submit(render_job_clip, job_id, c, source_mp4, cues): c for c in waiting}
+            for done_render in as_completed(renders):
+                done_render.result()
+                _mark_clip_rendered(job_id, renders[done_render]["index"], campaign, job.get("source_check"))
+                finished += 1
+                _set(job_id, step=f"Edited {finished} of {total} shorts...", progress=55 + int(finished / total * 40))
 
         if cfg.delete_source_after_render == "true" and source_mp4.exists():
             source_mp4.unlink(missing_ok=True)
 
         job = job_store.load_job(job_id)
         _set(job_id, status="completed", progress=100,
-             step=f"Done! Extracted and rendered {len(job['clips'])} ranked shorts. Review them before publishing.")
+             step=f"Done! Extracted and rendered {len(job['clips'])} ranked shorts. Watch them and post the ones you like.")
         _mark_step(job_id, "render")
         _notify_ready(job_id)
     except Exception as exc:  # noqa: BLE001 — record any failure on the job

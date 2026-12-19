@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import itertools
 import json
 import re
 import time
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
+import httpx
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
@@ -37,12 +39,46 @@ class AnalysisResult(BaseModel):
     clips: List[ViralClip] = Field(description="List of extracted viral short candidates.")
 
 
+# Gemini reads at most 1,048,576 tokens; a 3h18m video needed 1,263,591 (about 106 per second).
+MAX_VIDEO_SECONDS = 9500
+
+
+class GeminiUnavailable(RuntimeError):
+    """Gemini is overloaded, rate limited or unreachable (as opposed to a wrong key or a bad request)."""
+
+
+def _replay_block(heatmap: Optional[List[Dict[str, float]]], limit: int = 10) -> str:
+    """Describe YouTube's 'Most Replayed' peaks for the prompt."""
+    # The opening segment always scores high simply because every viewer starts there.
+    points = [p for p in heatmap or [] if float(p.get("start_time", 0)) > 0 and float(p.get("value", 0)) > 0]
+    top = sorted(sorted(points, key=lambda p: p["value"], reverse=True)[:limit], key=lambda p: p["start_time"])
+    if not top:
+        return ""
+    merged: List[List[float]] = []
+    for p in top:
+        start, end, value = float(p["start_time"]), float(p["end_time"]), float(p["value"])
+        if merged and start - merged[-1][1] < 0.5:
+            merged[-1][1], merged[-1][2] = end, max(merged[-1][2], value)
+        else:
+            merged.append([start, end, value])
+    lines = "\n".join(f"- {s:.0f}s-{e:.0f}s ({v * 100:.0f}%)" for s, e, v in merged)
+    return (
+        "\n\nViewers replay these parts of the video the most (YouTube data, 100% = most replayed):\n"
+        f"{lines}\n"
+        "This is real audience interest: prefer strong moments in or around these parts. The clip must still be a "
+        "complete, self-contained thought, so choose a different moment if a replayed part does not work on its own.\n"
+        "If the title promises an event (a race, a challenge, a reveal), at least one clip must show that event itself. "
+        "Such moments often have little talking; judge them by what happens and how often viewers replay them."
+    )
+
+
 def _build_prompt(
     num_clips: int,
     min_duration: int,
     max_duration: int,
     topic_focus: str = "",
     campaign_context: str = "",
+    heatmap: Optional[List[Dict[str, float]]] = None,
 ) -> str:
     focus_line = f"\nAdditional user focus/niche instruction: {topic_focus}" if topic_focus.strip() else ""
     campaign_block = ""
@@ -66,7 +102,7 @@ Rules:
 6. Write a scroll-stopping `social_caption` with 3-5 relevant hashtags for each clip.
 7. Score `opening_impact` (first 1-3 seconds) and `context_completeness` (100 = understandable without the rest of the video). Avoid clips that begin mid-sentence, open with an unexplained reference ("he", "that", "so"), or end before the conclusion.
 8. In `reasoning`, explain concretely why this moment was selected.
-9. All timestamps MUST lie within the video's actual duration.{focus_line}{campaign_block}
+9. All timestamps MUST lie within the video's actual duration.{focus_line}{campaign_block}{_replay_block(heatmap)}
 """
 
 
@@ -90,7 +126,36 @@ def _normalize_clips(result: AnalysisResult, video_duration: Optional[float] = N
 
 def _is_transient_error(exc: Exception) -> bool:
     msg = str(exc).upper()
-    return any(code in msg for code in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "DEADLINE_EXCEEDED"))
+    return isinstance(exc, (ConnectionError, TimeoutError, httpx.TransportError)) or any(
+        code in msg for code in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "DEADLINE_EXCEEDED")
+    )
+
+
+# Asked in turn when the chosen model is overloaded or its daily allowance is used up. Both have their own
+# free allowance; gemini-3.7-flash is left out because it shares the one of gemini-3.8-flash.
+BACKUP_MODELS = ("gemini-3.6-flash", "gemini-3.5-flash")
+REQUEST_TIMEOUT_SECONDS = 240  # normal answers take 10-170 s; without a limit an unanswered request hangs the job
+TOTAL_WAIT_SECONDS = 480  # no new attempt after this
+
+
+def make_client(api_key: str) -> genai.Client:
+    return genai.Client(api_key=api_key.strip(), http_options=types.HttpOptions(timeout=REQUEST_TIMEOUT_SECONDS * 1000))
+
+
+def _daily_limit_reached(exc: Exception) -> bool:
+    return "PerDay" in str(exc)
+
+
+def plain_reason(exc: Exception) -> str:
+    """Explain a Gemini failure without the raw error dump."""
+    text = str(exc)
+    if _daily_limit_reached(exc):
+        return "today's free Gemini requests are used up; they come back at midnight Pacific time"
+    if "503" in text or "UNAVAILABLE" in text:
+        return "Google's servers are overloaded"
+    if "429" in text:
+        return "too many requests in a short time"
+    return text[:200]
 
 
 def _generate_with_retry(
@@ -98,19 +163,36 @@ def _generate_with_retry(
     model: str,
     contents: Any,
     config: types.GenerateContentConfig,
+    delays: Sequence[float] = (3, 8, 15, 30),
 ) -> Any:
-    delays = (3, 8, 15)
-    last_exc: Optional[Exception] = None
-    for attempt in range(len(delays) + 1):
+    """Ask Gemini, waiting and switching to a backup model while the chosen one is overloaded."""
+    order = [model]
+    for backup in (m for m in BACKUP_MODELS if m != model):
+        order += [backup, model]
+    unusable: set = set()  # out of daily allowance, or not available for this key
+    busy: Optional[Exception] = None
+    started = time.monotonic()
+    waits = 0
+    for current in itertools.cycle(order):
+        if unusable.issuperset(order):
+            break
+        if current in unusable:
+            continue
         try:
-            return client.models.generate_content(model=model, contents=contents, config=config)
+            return client.models.generate_content(model=current, contents=contents, config=config)
         except Exception as exc:
-            last_exc = exc
-            if attempt < len(delays) and _is_transient_error(exc):
-                time.sleep(delays[attempt])
-                continue
-            raise
-    raise last_exc  # pragma: no cover
+            if _is_transient_error(exc):
+                busy = busy or exc
+            elif current == model:
+                raise
+            if _daily_limit_reached(exc) or not _is_transient_error(exc):
+                unusable.add(current)
+                continue  # waiting would not help: ask the next model right away
+        if waits >= len(delays) or time.monotonic() - started > TOTAL_WAIT_SECONDS:
+            break
+        time.sleep(delays[waits])
+        waits += 1
+    raise busy  # type: ignore[misc]
 
 
 def analyze_youtube_url(
@@ -124,6 +206,7 @@ def analyze_youtube_url(
     campaign_context: str = "",
     transcript_fallback: Optional[str] = None,
     video_duration: Optional[float] = None,
+    heatmap: Optional[List[Dict[str, float]]] = None,
 ) -> tuple[AnalysisResult, str]:
     """Analyze a YouTube video with Gemini and return ranked viral clip candidates.
 
@@ -134,8 +217,8 @@ def analyze_youtube_url(
     if not api_key.strip():
         raise ValueError("Google Gemini API key is required.")
 
-    client = genai.Client(api_key=api_key.strip())
-    prompt = _build_prompt(num_clips, min_duration, max_duration, topic_focus, campaign_context)
+    client = make_client(api_key)
+    prompt = _build_prompt(num_clips, min_duration, max_duration, topic_focus, campaign_context, heatmap)
 
     config = types.GenerateContentConfig(
         response_mime_type="application/json",
@@ -144,9 +227,12 @@ def analyze_youtube_url(
     )
 
     last_error: Optional[Exception] = None
+    has_transcript = bool(transcript_fallback and transcript_fallback.strip())
 
     # Primary: Direct YouTube URL understanding (sees visuals + audio)
     try:
+        if has_transcript and (video_duration or 0) > MAX_VIDEO_SECONDS:
+            raise ValueError("The video is too long for Gemini to watch directly.")
         response = _generate_with_retry(
             client,
             model,
@@ -155,6 +241,8 @@ def analyze_youtube_url(
                 prompt,
             ],
             config,
+            # With a transcript to fall back on, one quick retry is enough.
+            **({"delays": (3,)} if has_transcript else {}),
         )
         parsed = _parse_response(response.text)
         return _normalize_clips(parsed, video_duration), "gemini_youtube_multimodal"
@@ -162,16 +250,20 @@ def analyze_youtube_url(
         last_error = exc
 
     # Fallback: Timestamped transcript extracted via yt-dlp
-    if transcript_fallback and transcript_fallback.strip():
+    if has_transcript:
         transcript_prompt = (
             f"{prompt}\n\nHere is the timestamped transcript of the video (timestamps in seconds):\n\n"
-            f"{transcript_fallback[:120000]}"
+            f"{transcript_fallback}"
         )
-        response = _generate_with_retry(client, model, transcript_prompt, config)
-        parsed = _parse_response(response.text)
-        return _normalize_clips(parsed, video_duration), "gemini_transcript_fallback"
+        try:
+            response = _generate_with_retry(client, model, transcript_prompt, config)
+            parsed = _parse_response(response.text)
+            return _normalize_clips(parsed, video_duration), "gemini_transcript_fallback"
+        except Exception as exc:
+            last_error = exc
 
-    raise RuntimeError(f"Gemini analysis failed: {last_error}")
+    failure = GeminiUnavailable if last_error is not None and _is_transient_error(last_error) else RuntimeError
+    raise failure(f"Gemini analysis failed: {plain_reason(last_error) if last_error else ''}")
 
 
 _SCORE_KEYS = (

@@ -249,3 +249,32 @@ def test_buffer_unavailable_keeps_status(fake_buffer, monkeypatch):
     monkeypatch.setattr(buffer_client, "fetch_post", down)
     out = asyncio.run(PublishingService().refresh_from_buffer(pub["id"]))
     assert out["sync"] == "unavailable" and out["status"] == "queued"
+
+
+def post(**kw):
+    return asyncio.run(PublishingService().post_everywhere("job000000001", 0, **kw))
+
+
+def test_one_click_approves_and_posts_to_every_supported_channel(fake_buffer):
+    _setup(approve=False)
+    out = post()
+    assert all(r["ok"] for r in out["results"]) and [p["channel_id"] for p in fake_buffer.posts] == ["tt", "ig", "yt"]
+    assert job_store.load_job("job000000001")["clips"][0]["status"] == "scheduled"
+    assert all(r.get("duplicate") for r in post()["results"]) and len(fake_buffer.posts) == 3  # a second click sends nothing
+
+
+def test_one_click_respects_campaign_platforms(fake_buffer):
+    _setup(campaign=make_campaign(allowed_platforms=["tiktok"]), approve=False)
+    post(acknowledge_warnings=True)
+    assert [p["channel_id"] for p in fake_buffer.posts] == ["tt"]
+
+
+def test_one_click_without_channels_does_not_approve(fake_buffer, monkeypatch):
+    async def none(api_key):
+        return []
+
+    monkeypatch.setattr(buffer_client, "fetch_channels", none)
+    _setup(approve=False)
+    with pytest.raises(ValidationError):
+        post()
+    assert job_store.load_job("job000000001")["clips"][0]["status"] == "generated"
