@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import base64
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -7,6 +9,11 @@ from typing import Any, Dict, List, Optional
 import httpx
 
 BUFFER_GRAPHQL_URL = "https://api.buffer.com"
+BUFFER_UPLOAD_URL = "https://uploads.buffer.com/uploads"
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024  # Buffer's limit for a single-request upload
+ASSET_POLL_DELAYS = (5, 10, 20, 40, 60)  # seconds; Buffer asks for 5s first, then doubling up to 60s
+
+_sleep = asyncio.sleep
 
 
 async def _buffer_graphql(api_key: str, query: str, variables: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -64,68 +71,88 @@ async def fetch_channels(api_key: str) -> List[Dict[str, Any]]:
         """
         ch_data = await _buffer_graphql(api_key, ch_query)
         for ch in ch_data.get("channels") or []:
+            ch["organizationId"] = org_id
             ch["organizationName"] = org.get("name", "")
             all_channels.append(ch)
 
     return all_channels
 
 
-async def upload_video_for_buffer(
-    video_path: Path,
-    provider: str = "catbox",
-    cloudinary_cloud_name: str = "",
-    cloudinary_upload_preset: str = "",
-) -> str:
-    """Upload a local MP4 to a public host so Buffer's GraphQL API can fetch it."""
+async def fetch_asset_status(api_key: str, organization_id: str, asset_id: str) -> Optional[str]:
+    """Return "ready" | "processing" | "failed", or None if Buffer no longer has the asset."""
+    query = """
+    query GetAssets($input: AssetsInput!) {
+      assets(input: $input) { edges { node { id status } } }
+    }
+    """
+    data = await _buffer_graphql(api_key, query, {"input": {"organizationId": organization_id, "ids": [asset_id]}})
+    for edge in (data.get("assets") or {}).get("edges") or []:
+        node = edge.get("node") or {}
+        if node.get("id") == asset_id:
+            return node.get("status")
+    return None
+
+
+async def upload_video_to_buffer(api_key: str, organization_id: str, video_path: Path) -> str:
+    """Upload a local video to Buffer's media storage and return its asset id once it is ready.
+
+    Uses the single-request upload (https://developers.buffer.com/guides/hosting-media.html).
+    Buffer deletes assets that are not attached to a post after 7 days.
+    """
     if not video_path.exists():
         raise FileNotFoundError(f"Clip file not found: {video_path}")
+    size = video_path.stat().st_size
+    if size > MAX_UPLOAD_BYTES:
+        raise ValueError(f"Clip is {size / 1024 / 1024:.0f} MB; Buffer accepts at most 100 MB per upload. Shorten it and re-render.")
 
-    if provider == "cloudinary":
-        if not cloudinary_cloud_name.strip() or not cloudinary_upload_preset.strip():
-            raise ValueError("Cloudinary Cloud Name and Unsigned Upload Preset are required.")
-        url = f"https://api.cloudinary.com/v1_1/{cloudinary_cloud_name.strip()}/video/upload"
-        async with httpx.AsyncClient(timeout=180.0) as client:
-            with video_path.open("rb") as f:
-                resp = await client.post(
-                    url,
-                    data={"upload_preset": cloudinary_upload_preset.strip()},
-                    files={"file": (video_path.name, f, "video/mp4")},
-                )
-        if resp.status_code >= 400:
-            raise RuntimeError(f"Cloudinary upload failed ({resp.status_code}): {resp.text}")
-        data = resp.json()
-        secure_url = data.get("secure_url")
-        if not secure_url:
-            raise RuntimeError(f"Cloudinary did not return secure_url: {data}")
-        return secure_url
+    def b64(value: str) -> str:
+        return base64.b64encode(value.encode("utf-8")).decode("ascii")
 
-    # Default: catbox.moe (zero-config free public file host)
-    async with httpx.AsyncClient(timeout=180.0) as client:
-        with video_path.open("rb") as f:
-            resp = await client.post(
-                "https://catbox.moe/user/api.php",
-                data={"reqtype": "fileupload"},
-                files={"fileToUpload": (video_path.name, f, "video/mp4")},
-            )
+    headers = {
+        "Authorization": f"Bearer {api_key.strip()}",
+        "Tus-Resumable": "1.0.0",
+        "Content-Type": "application/offset+octet-stream",
+        "Upload-Length": str(size),
+        "Upload-Metadata": f"filename {b64(video_path.name)},organizationId {b64(organization_id)}",
+    }
+    async with httpx.AsyncClient(timeout=300.0) as client:
+        resp = await client.post(BUFFER_UPLOAD_URL, headers=headers, content=video_path.read_bytes())
+    if resp.status_code == 403:
+        raise RuntimeError(
+            "Buffer refused the upload: the API key needs the assets:write permission. Keys created before "
+            "December 3, 2026 don't have it. Create a new key at https://publish.buffer.com/settings/api."
+        )
     if resp.status_code >= 400:
-        raise RuntimeError(f"Catbox upload failed ({resp.status_code}): {resp.text}")
-    public_url = resp.text.strip()
-    if not public_url.startswith("http"):
-        raise RuntimeError(f"Unexpected Catbox response: {public_url}")
-    return public_url
+        raise RuntimeError(f"Buffer upload failed (HTTP {resp.status_code}): {resp.text}")
+    asset = resp.json()
+    asset_id, status = asset.get("id"), asset.get("status")
+    if not asset_id:
+        raise RuntimeError(f"Unexpected Buffer upload response: {asset}")
+
+    for delay in ASSET_POLL_DELAYS:
+        if status != "processing":
+            break
+        await _sleep(delay)
+        status = await fetch_asset_status(api_key, organization_id, asset_id)
+    if status == "processing":
+        raise RuntimeError("Buffer is still processing the video. Try again in a few minutes.")
+    if status != "ready":
+        raise RuntimeError(f"Buffer could not process the video (status: {status}).")
+    return asset_id
 
 
 async def create_buffer_post(
     api_key: str,
     channel_id: str,
     text: str,
-    video_url: str,
+    asset_id: str,
     mode: str = "addToQueue",
     due_at: Optional[str] = None,
     metadata: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Schedule or queue a video post to a Buffer channel via GraphQL createPost.
 
+    ``asset_id`` comes from ``upload_video_to_buffer``.
     ``metadata`` is Buffer's PostInputMetaData, e.g. {"youtube": {"title": ..., "categoryId": ...}}
     or {"instagram": {"type": "reel", "shouldShareToFeed": true}}. Values are sent as GraphQL
     variables (never interpolated into the query string).
@@ -136,7 +163,7 @@ async def create_buffer_post(
         "channelId": channel_id,
         "schedulingType": "automatic",
         "mode": "customScheduled" if scheduled else "addToQueue",
-        "assets": [{"video": {"url": video_url}}],
+        "assets": [{"video": {"id": asset_id}}],
     }
     if scheduled:
         post_input["dueAt"] = due_at

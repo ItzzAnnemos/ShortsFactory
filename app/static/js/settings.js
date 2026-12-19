@@ -59,16 +59,6 @@ async function openSettings() {
           <select id="cfgGeminiModel" class="inp"><option value="gemini-3.8-flash">gemini-3.8-flash</option><option value="gemini-3.8-pro">gemini-3.8-pro</option></select></div>
       </div>
       <div class="border-t border-zinc-800 pt-3">${secretBlock(SECRET_FIELDS[2], cfg)}</div>
-      <div class="border-t border-zinc-800 pt-3">
-        <label class="lbl">Public Video Host (required by Buffer)</label>
-        <select id="cfgVideoHost" onchange="toggleCloudinaryFields()" class="inp">
-          <option value="catbox">Catbox.moe (zero-config)</option><option value="cloudinary">Cloudinary free tier</option>
-        </select>
-        <div id="cloudinaryFields" class="mt-3 grid grid-cols-2 gap-3">
-          <div><label class="lbl">Cloud Name</label><input id="cfgCloudName" class="inp" /></div>
-          <div><label class="lbl">Unsigned Upload Preset</label><input id="cfgUploadPreset" class="inp" /></div>
-        </div>
-      </div>
       <div class="space-y-3 border-t border-zinc-800 pt-3">
         <label class="flex cursor-pointer items-center justify-between gap-3">
           <span class="text-xs text-zinc-200">Auto-delete long source video after rendering<br /><span class="text-[11px] text-zinc-500">Re-render will re-download it when needed</span></span>
@@ -80,19 +70,15 @@ async function openSettings() {
         </div>
       </div>
     </div>`;
-  openModal('API & Hosting Settings', body,
+  openModal('API Settings', body,
     '<button onclick="closeModal()" class="btn-secondary">Cancel</button><button onclick="saveSettings()" class="btn-primary">Save Settings</button>');
   document.getElementById('cfgAiProvider').value = cfg.ai_provider || 'heuristic';
   document.getElementById('cfgGroqModel').value = cfg.groq_model;
   document.getElementById('cfgOllamaUrl').value = cfg.ollama_url || '';
   document.getElementById('cfgOllamaModel').value = cfg.ollama_model || '';
   document.getElementById('cfgGeminiModel').value = cfg.gemini_model;
-  document.getElementById('cfgVideoHost').value = cfg.video_host_provider || 'catbox';
-  document.getElementById('cfgCloudName').value = cfg.cloudinary_cloud_name || '';
-  document.getElementById('cfgUploadPreset').value = cfg.cloudinary_upload_preset || '';
   document.getElementById('cfgDeleteSource').checked = cfg.delete_source_after_render === 'true';
   toggleProviderFields();
-  toggleCloudinaryFields();
   refreshCacheSize();
 }
 
@@ -103,10 +89,6 @@ function toggleProviderFields() {
   document.getElementById('geminiFields').classList.toggle('hidden', p !== 'gemini');
 }
 
-function toggleCloudinaryFields() {
-  document.getElementById('cloudinaryFields').classList.toggle('hidden', document.getElementById('cfgVideoHost').value !== 'cloudinary');
-}
-
 async function saveSettings() {
   const payload = {
     ai_provider: document.getElementById('cfgAiProvider').value,
@@ -114,14 +96,11 @@ async function saveSettings() {
     ollama_url: document.getElementById('cfgOllamaUrl').value.trim(),
     ollama_model: document.getElementById('cfgOllamaModel').value.trim(),
     gemini_model: document.getElementById('cfgGeminiModel').value,
-    video_host_provider: document.getElementById('cfgVideoHost').value,
-    cloudinary_cloud_name: document.getElementById('cfgCloudName').value.trim(),
-    cloudinary_upload_preset: document.getElementById('cfgUploadPreset').value.trim(),
     delete_source_after_render: document.getElementById('cfgDeleteSource').checked ? 'true' : 'false',
     clear: [...pendingClears],
   };
   // Emptied plain fields are cleared (fall back to env/default) instead of silently kept.
-  for (const [k, id] of [['cloudinary_cloud_name', 'cfgCloudName'], ['cloudinary_upload_preset', 'cfgUploadPreset'], ['ollama_url', 'cfgOllamaUrl'], ['ollama_model', 'cfgOllamaModel']]) {
+  for (const [k, id] of [['ollama_url', 'cfgOllamaUrl'], ['ollama_model', 'cfgOllamaModel']]) {
     if (!document.getElementById(id).value.trim()) { payload.clear.push(k); delete payload[k]; }
   }
   for (const f of SECRET_FIELDS) {

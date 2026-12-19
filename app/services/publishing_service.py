@@ -153,44 +153,45 @@ class PublishingService:
                 res.update(duplicate=True, publication=existing,
                            error=f"Already {existing['status'] if existing else 'sent'} on this channel; not sent again.")
                 continue
-            reserved.append({"pub": pub, "res": res, "metadata": _metadata(platform, title or "", target.youtube_category_id)})
+            reserved.append({"pub": pub, "res": res, "organization_id": ch["organizationId"], "metadata": _metadata(platform, title or "", target.youtube_category_id)})
 
-        if reserved:
-            public_url = await self._ensure_public_url(job_id, clip_index, clip, clip_path, cfg, reserved)
-            if public_url:
-                for item in reserved:
-                    await self._send(item, cfg.buffer_api_key, public_url, req.mode, due_at)
+        # A Buffer asset belongs to one organization, so upload once per organization.
+        for org_id in dict.fromkeys(item["organization_id"] for item in reserved):
+            items = [item for item in reserved if item["organization_id"] == org_id]
+            asset_id = await self._ensure_asset(job_id, clip_index, clip, clip_path, cfg.buffer_api_key, org_id, items)
+            if asset_id:
+                for item in items:
+                    await self._send(item, cfg.buffer_api_key, asset_id, req.mode, due_at)
 
         succeeded = [r for r in results if r.get("ok")]
         if succeeded:
             self._record_on_clip(job_id, clip_index, results)
             advance_clip_status(job_id, clip_index, ClipStatus.SCHEDULED, "Sent to Buffer")
             self._notify_scheduled(job_id, clip, succeeded)
-        return {"public_url": job_store.get_clip(job_store.load_job(job_id), clip_index).get("public_url"), "results": results}
+        return {"results": results}
 
-    async def _ensure_public_url(self, job_id: str, clip_index: int, clip: Dict[str, Any], clip_path,
-                                 cfg, reserved: List[Dict[str, Any]]) -> Optional[str]:
-        if clip.get("public_url"):
-            return clip["public_url"]
+    async def _ensure_asset(self, job_id: str, clip_index: int, clip: Dict[str, Any], clip_path,
+                            api_key: str, org_id: str, items: List[Dict[str, Any]]) -> Optional[str]:
+        """Return a ready Buffer asset id for the clip, reusing an earlier upload if Buffer still has it."""
         try:
-            url = await buffer_client.upload_video_for_buffer(
-                video_path=clip_path, provider=cfg.video_host_provider,
-                cloudinary_cloud_name=cfg.cloudinary_cloud_name, cloudinary_upload_preset=cfg.cloudinary_upload_preset,
-            )
+            asset_id = clip["buffer_assets"].get(org_id)
+            if asset_id and await buffer_client.fetch_asset_status(api_key, org_id, asset_id) == "ready":
+                return asset_id
+            asset_id = await buffer_client.upload_video_to_buffer(api_key, org_id, clip_path)
         except Exception as exc:  # noqa: BLE001
-            msg = f"Public video upload failed: {redact_with_config(exc)}"
-            for item in reserved:
+            msg = f"Video upload to Buffer failed: {redact_with_config(exc)}"
+            for item in items:
                 self.repo.update(item["pub"]["id"], {"status": "failed", "error": msg, "updated_at": now_iso()})
                 item["res"].update(error=msg, publication=self.repo.get(item["pub"]["id"]))
             return None
-        job_store.update_job(job_id, lambda j: job_store.get_clip(j, clip_index).__setitem__("public_url", url))
-        return url
+        job_store.update_job(job_id, lambda j: job_store.get_clip(j, clip_index)["buffer_assets"].__setitem__(org_id, asset_id))
+        return asset_id
 
-    async def _send(self, item: Dict[str, Any], api_key: str, public_url: str, mode: str, due_at: Optional[str]) -> None:
+    async def _send(self, item: Dict[str, Any], api_key: str, asset_id: str, mode: str, due_at: Optional[str]) -> None:
         pub, res = item["pub"], item["res"]
         try:
             post = await buffer_client.create_buffer_post(
-                api_key=api_key, channel_id=pub["channel_id"], text=pub["caption"], video_url=public_url,
+                api_key=api_key, channel_id=pub["channel_id"], text=pub["caption"], asset_id=asset_id,
                 mode=mode, due_at=due_at, metadata=item["metadata"],
             )
             status = "scheduled" if mode == "customScheduled" else "queued"

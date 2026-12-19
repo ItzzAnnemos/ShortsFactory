@@ -42,8 +42,7 @@ Precedence per setting: **Settings UI (config.json) → environment/.env → def
 | Setting | Notes |
 |---|---|
 | Analyzer engine | `heuristic` (no key), `groq`, `ollama`, `gemini` |
-| Buffer API key | From https://publish.buffer.com/settings/api |
-| Video host | Buffer needs a public `.mp4` URL: Catbox (zero-config) or Cloudinary (unsigned preset) |
+| Buffer API key | From https://publish.buffer.com/settings/api. Needs permission to post and to upload media (`assets:read`, `assets:write`); keys created before December 3, 2026 can't upload. Clips are uploaded directly to Buffer (max 100 MB each) |
 | Auto-delete source | Re-render re-downloads the source when needed |
 | `SHORTSFACTORY_DATA_DIR` | Optional data location (default `./data`) |
 

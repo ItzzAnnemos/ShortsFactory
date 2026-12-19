@@ -44,9 +44,6 @@ _DEFAULTS: Dict[str, str] = {
     "ollama_url": "http://localhost:11434",
     "ollama_model": "llama3.1:8b",
     "buffer_api_key": "",
-    "video_host_provider": "catbox",
-    "cloudinary_cloud_name": "",
-    "cloudinary_upload_preset": "",
     "delete_source_after_render": "false",
 }
 
@@ -62,9 +59,6 @@ class AppConfig(BaseModel):
     ollama_url: str = "http://localhost:11434"
     ollama_model: str = "llama3.1:8b"
     buffer_api_key: str = ""
-    video_host_provider: str = "catbox"  # "catbox" | "cloudinary"
-    cloudinary_cloud_name: str = ""
-    cloudinary_upload_preset: str = ""
     delete_source_after_render: str = "false"
 
 

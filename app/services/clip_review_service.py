@@ -145,7 +145,7 @@ def request_rerender(job_id: str, clip_index: int, req: RerenderRequest) -> Dict
             clip["burn_captions"] = req.burn_captions
         clip["render_status"] = "rendering"
         clip["render_error"] = None
-        clip["public_url"] = None  # the hosted copy no longer matches the clip
+        clip["buffer_assets"] = {}  # the uploaded copy no longer matches the clip
         if clip["status"] in (ClipStatus.APPROVED, ClipStatus.GENERATED, ClipStatus.FAILED):
             _history(clip, "rerender", ClipStatus.IN_REVIEW, "Re-render requires a fresh review")
         return clip

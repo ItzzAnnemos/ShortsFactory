@@ -13,10 +13,10 @@ from app.services.publishing_service import PublishingService, describe_channel
 from tests.helpers import make_campaign, make_job
 
 CHANNELS = [
-    {"id": "tt", "name": "me_tt", "displayName": "@me", "service": "tiktok", "isQueuePaused": False},
-    {"id": "ig", "name": "me_ig", "displayName": "me.ig", "service": "instagram", "isQueuePaused": False},
-    {"id": "yt", "name": "me_yt", "displayName": "My Channel", "service": "youtube", "isQueuePaused": False},
-    {"id": "li", "name": "me_li", "displayName": "LinkedIn", "service": "linkedin", "isQueuePaused": True},
+    {"id": "tt", "name": "me_tt", "displayName": "@me", "service": "tiktok", "isQueuePaused": False, "organizationId": "org-1"},
+    {"id": "ig", "name": "me_ig", "displayName": "me.ig", "service": "instagram", "isQueuePaused": False, "organizationId": "org-1"},
+    {"id": "yt", "name": "me_yt", "displayName": "My Channel", "service": "youtube", "isQueuePaused": False, "organizationId": "org-1"},
+    {"id": "li", "name": "me_li", "displayName": "LinkedIn", "service": "linkedin", "isQueuePaused": True, "organizationId": "org-1"},
 ]
 
 
@@ -27,22 +27,28 @@ class FakeBuffer:
         self.fail_channels = set(fail_channels)
         self.upload_fails = upload_fails
         self.remote = {}
+        self.assets = {}
 
     async def fetch_channels(self, api_key):
         await asyncio.sleep(0)  # yield so concurrent requests really interleave
         return [dict(c) for c in CHANNELS]
 
-    async def upload_video_for_buffer(self, **kw):
+    async def upload_video_to_buffer(self, api_key, organization_id, video_path):
         self.uploads += 1
         await asyncio.sleep(0.01)  # a slow upload: a second click arrives meanwhile
         if self.upload_fails:
-            raise RuntimeError("catbox down")
-        return "https://files.catbox.moe/abc.mp4"
+            raise RuntimeError("upload service down")
+        asset_id = f"asset-{self.uploads}"
+        self.assets[asset_id] = "ready"
+        return asset_id
 
-    async def create_buffer_post(self, api_key, channel_id, text, video_url, mode="addToQueue", due_at=None, metadata=None):
+    async def fetch_asset_status(self, api_key, organization_id, asset_id):
+        return self.assets.get(asset_id)
+
+    async def create_buffer_post(self, api_key, channel_id, text, asset_id, mode="addToQueue", due_at=None, metadata=None):
         if channel_id in self.fail_channels:
             raise RuntimeError(f"Buffer API HTTP 400 Bearer {api_key}")
-        self.posts.append({"channel_id": channel_id, "text": text, "metadata": metadata, "mode": mode, "due_at": due_at})
+        self.posts.append({"channel_id": channel_id, "text": text, "asset_id": asset_id, "metadata": metadata, "mode": mode, "due_at": due_at})
         pid = f"post-{len(self.posts)}"
         self.remote[pid] = {"id": pid, "status": "scheduled", "dueAt": due_at}
         return {"id": pid, "dueAt": due_at, "status": "scheduled"}
@@ -54,7 +60,7 @@ class FakeBuffer:
 @pytest.fixture
 def fake_buffer(monkeypatch):
     fb = FakeBuffer()
-    for name in ("fetch_channels", "upload_video_for_buffer", "create_buffer_post", "fetch_post"):
+    for name in ("fetch_channels", "upload_video_to_buffer", "fetch_asset_status", "create_buffer_post", "fetch_post"):
         monkeypatch.setattr(buffer_client, name, getattr(fb, name))
     config.save_config({"buffer_api_key": "buffer-secret-key-123"})
     return fb
@@ -95,7 +101,7 @@ def test_publish_to_one_channel_is_queued_not_published(fake_buffer):
     assert r["ok"] and r["publication"]["status"] == "queued" and r["publication"]["buffer_post_id"] == "post-1"
     assert r["publication"]["published_at"] is None
     clip = job_store.load_job("job000000001")["clips"][0]
-    assert clip["status"] == "scheduled" and clip["public_url"].startswith("https://")
+    assert clip["status"] == "scheduled" and clip["buffer_assets"] == {"org-1": "asset-1"}
 
 
 def test_publish_multiple_platforms_with_platform_specific_payloads(fake_buffer):
@@ -150,6 +156,35 @@ def test_upload_failure_marks_all_targets_failed(fake_buffer):
     assert all(not r["ok"] and r["publication"]["status"] == "failed" for r in out["results"])
     assert fake_buffer.posts == []
     assert job_store.load_job("job000000001")["clips"][0]["status"] == "approved"
+
+
+def test_retry_reuses_uploaded_video(fake_buffer):
+    fake_buffer.fail_channels = {"tt"}
+    _setup()
+    publish(targets=[{"channel_id": "tt"}])
+    fake_buffer.fail_channels = set()
+    assert publish(targets=[{"channel_id": "tt"}])["results"][0]["ok"]
+    assert fake_buffer.uploads == 1 and fake_buffer.posts[0]["asset_id"] == "asset-1"
+
+
+def test_retry_uploads_again_when_buffer_deleted_the_unused_video(fake_buffer):
+    fake_buffer.fail_channels = {"tt"}
+    _setup()
+    publish(targets=[{"channel_id": "tt"}])
+    fake_buffer.fail_channels = set()
+    fake_buffer.assets.clear()  # Buffer removes unattached assets after 7 days
+    assert publish(targets=[{"channel_id": "tt"}])["results"][0]["ok"]
+    assert fake_buffer.posts[0]["asset_id"] == "asset-2"
+
+
+def test_rerender_discards_the_uploaded_video(fake_buffer):
+    fake_buffer.fail_channels = {"tt"}
+    _setup()
+    publish(targets=[{"channel_id": "tt"}])
+    job = job_store.load_job("job000000001")
+    start = job["clips"][0]["start_seconds"]
+    review.request_rerender("job000000001", 0, review.RerenderRequest(start_seconds=start, end_seconds=start + 20))
+    assert job_store.load_job("job000000001")["clips"][0]["buffer_assets"] == {}
 
 
 def test_schedule_validation(fake_buffer):

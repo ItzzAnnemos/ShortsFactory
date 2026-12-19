@@ -50,9 +50,6 @@ class ConfigUpdateRequest(BaseModel):
     ollama_url: Optional[str] = None
     ollama_model: Optional[str] = None
     buffer_api_key: Optional[str] = None
-    video_host_provider: Optional[str] = None
-    cloudinary_cloud_name: Optional[str] = None
-    cloudinary_upload_preset: Optional[str] = None
     delete_source_after_render: Optional[str] = None
     clear: List[str] = []
 
@@ -93,9 +90,6 @@ def get_config() -> Dict[str, Any]:
         "groq_model": cfg.groq_model,
         "ollama_url": cfg.ollama_url,
         "ollama_model": cfg.ollama_model,
-        "video_host_provider": cfg.video_host_provider,
-        "cloudinary_cloud_name": cfg.cloudinary_cloud_name,
-        "cloudinary_upload_preset": cfg.cloudinary_upload_preset,
         "delete_source_after_render": cfg.delete_source_after_render,
         "sources": sources,
     }
@@ -117,8 +111,6 @@ def update_config(req: ConfigUpdateRequest) -> Dict[str, Any]:
         raise ValidationError(f"Unknown setting(s): {', '.join(unknown)}")
     if data.get("ai_provider") and data["ai_provider"] not in ("heuristic", "groq", "ollama", "gemini"):
         raise ValidationError("Unknown AI provider.")
-    if data.get("video_host_provider") and data["video_host_provider"] not in ("catbox", "cloudinary"):
-        raise ValidationError("Unknown video host provider.")
     save_config({k: v for k, v in data.items() if v is not None}, clear=clear)
     return get_config()
 
