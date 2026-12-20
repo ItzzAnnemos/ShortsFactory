@@ -110,3 +110,11 @@ def test_channels_carry_their_organization_id(http):
     http.handler = handler
     (ch,) = asyncio.run(buffer_client.fetch_channels("key-1"))
     assert ch["organizationId"] == "org-1"
+
+
+@pytest.mark.parametrize("message, missing", [("Post not found", True), ("Rate limit exceeded", False)])
+def test_fetch_post_tells_a_deleted_post_from_other_errors(http, message, missing):
+    http.handler = lambda request: httpx.Response(200, json={"errors": [{"message": message}]})
+    with pytest.raises(RuntimeError) as err:
+        asyncio.run(buffer_client.fetch_post("key", "p1"))
+    assert (type(err.value).__name__ == "PostNotFoundError") is missing

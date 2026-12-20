@@ -14,13 +14,13 @@ function secretBlock(f, cfg) {
   const canClear = has && source === 'config';
   return `
     <div data-provider="${f.provider || ''}">
-      <label class="lbl flex items-center justify-between"><span>${f.label}</span>
-        <a href="${f.link}" target="_blank" rel="noopener" class="text-violet-400 hover:underline">Get key</a></label>
-      <div class="flex gap-2">
+      <div class="between small muted"><label for="cfg_${f.key}">${f.label}</label>
+        <a href="${f.link}" target="_blank" rel="noopener">Get a key</a></div>
+      <div class="row" style="flex-wrap: nowrap; margin-top: 5px">
         <input id="cfg_${f.key}" type="password" autocomplete="off" placeholder="Leave blank to keep the current key" class="inp" />
-        ${canClear ? `<button type="button" onclick="markClear('${f.key}', this)" class="btn-danger shrink-0">Clear</button>` : ''}
+        ${canClear ? `<button type="button" onclick="markClear('${f.key}', this)" class="btn-danger">Remove</button>` : ''}
       </div>
-      <p class="mt-1 text-[11px] text-zinc-500" id="cfgStatus_${f.key}">${status}${has && source === 'env' ? ' — remove it from .env to clear' : ''}</p>
+      <p class="small muted" style="margin-top: 5px" id="cfgStatus_${f.key}">${status}${has && source === 'env' ? '. To remove it, edit .env' : ''}</p>
     </div>`;
 }
 
@@ -34,44 +34,40 @@ async function openSettings() {
   const cfg = await api('/api/config');
   pendingClears = new Set();
   const body = `
-    <div class="space-y-4">
-      <div>
-        <label class="lbl">Clip Analyzer Engine</label>
+    <div class="stack-lg">
+      <label class="lbl">Who picks the clips
         <select id="cfgAiProvider" onchange="toggleProviderFields()" class="inp">
-          <option value="heuristic">Smart Heatmap + Transcript (Free, Zero API Key)</option>
-          <option value="groq">Groq Free Tier (Llama 3.3 70B)</option>
-          <option value="ollama">Ollama Local LLM (Offline)</option>
-          <option value="gemini">Google Gemini (Free Tier)</option>
-        </select>
-      </div>
-      <div id="groqFields" class="space-y-3 rounded-xl border border-zinc-800 bg-zinc-900/50 p-3">
+          <option value="heuristic">Built-in rules (free, no key)</option>
+          <option value="groq">Groq (Llama 3.3)</option>
+          <option value="ollama">Ollama (on this computer)</option>
+          <option value="gemini">Google Gemini (best)</option>
+        </select></label>
+      <div id="groqFields" class="stack">
         ${secretBlock(SECRET_FIELDS[1], cfg)}
-        <div><label class="lbl">Groq Model</label>
-          <select id="cfgGroqModel" class="inp"><option value="llama-3.3-70b-versatile">llama-3.3-70b-versatile</option><option value="llama-3.1-8b-instant">llama-3.1-8b-instant</option></select></div>
+        <label class="lbl">Groq model
+          <select id="cfgGroqModel" class="inp"><option value="llama-3.3-70b-versatile">llama-3.3-70b-versatile</option><option value="llama-3.1-8b-instant">llama-3.1-8b-instant</option></select></label>
       </div>
-      <div id="ollamaFields" class="grid grid-cols-2 gap-3 rounded-xl border border-zinc-800 bg-zinc-900/50 p-3">
-        <div><label class="lbl">Ollama URL</label><input id="cfgOllamaUrl" class="inp" /></div>
-        <div><label class="lbl">Ollama Model</label><input id="cfgOllamaModel" class="inp" /></div>
+      <div id="ollamaFields" class="fields">
+        <label class="lbl">Ollama address<input id="cfgOllamaUrl" class="inp" /></label>
+        <label class="lbl">Ollama model<input id="cfgOllamaModel" class="inp" /></label>
       </div>
-      <div id="geminiFields" class="space-y-3 rounded-xl border border-zinc-800 bg-zinc-900/50 p-3">
+      <div id="geminiFields" class="stack">
         ${secretBlock(SECRET_FIELDS[0], cfg)}
-        <div><label class="lbl">Gemini Model</label>
-          <select id="cfgGeminiModel" class="inp"><option value="gemini-3.8-flash">gemini-3.8-flash</option><option value="gemini-3.8-pro">gemini-3.8-pro</option></select></div>
+        <label class="lbl">Gemini model
+          <select id="cfgGeminiModel" class="inp"><option value="gemini-3.8-flash">gemini-3.8-flash</option><option value="gemini-3.8-pro">gemini-3.8-pro</option></select></label>
       </div>
-      <div class="border-t border-zinc-800 pt-3">${secretBlock(SECRET_FIELDS[2], cfg)}</div>
-      <div class="space-y-3 border-t border-zinc-800 pt-3">
-        <label class="flex cursor-pointer items-center justify-between gap-3">
-          <span class="text-xs text-zinc-200">Auto-delete long source video after rendering<br /><span class="text-[11px] text-zinc-500">Re-render will re-download it when needed</span></span>
-          <input id="cfgDeleteSource" type="checkbox" class="h-4 w-4 accent-violet-500" />
-        </label>
-        <div class="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-900/60 px-3 py-2.5">
-          <div><span class="block text-xs text-zinc-300">Download Cache</span><span id="cacheSizeText" class="block text-[11px] text-zinc-500">Calculating...</span></div>
-          <button type="button" onclick="clearDownloadCache()" class="btn-danger">Clear Cache</button>
+      <div>${secretBlock(SECRET_FIELDS[2], cfg)}</div>
+      <div class="stack">
+        <label class="check" style="align-items: start"><input id="cfgDeleteSource" type="checkbox" />
+          <span>Delete the long video once its clips are made<br /><span class="small muted" style="font-weight: 400">Saves space, but editing a clip later downloads it again.</span></span></label>
+        <div class="between">
+          <div><div class="strong">Downloaded videos</div><div id="cacheSizeText" class="small muted">Measuring</div></div>
+          <button type="button" onclick="clearDownloadCache()" class="btn-danger">Delete them</button>
         </div>
       </div>
     </div>`;
-  openModal('API Settings', body,
-    '<button onclick="closeModal()" class="btn-secondary">Cancel</button><button onclick="saveSettings()" class="btn-primary">Save Settings</button>');
+  openModal('Settings', body,
+    '<button onclick="closeModal()" class="btn-secondary">Cancel</button><button onclick="saveSettings()" class="btn-primary">Save</button>');
   document.getElementById('cfgAiProvider').value = cfg.ai_provider || 'heuristic';
   document.getElementById('cfgGroqModel').value = cfg.groq_model;
   document.getElementById('cfgOllamaUrl').value = cfg.ollama_url || '';

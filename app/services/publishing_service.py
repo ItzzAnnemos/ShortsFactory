@@ -27,7 +27,7 @@ from app.models.submission import SubmissionCreate
 from app.repositories.publication_repository import PublicationRepository
 from app.services.campaign_service import CampaignService
 from app.services.caption_service import caption_problems, compose_post_text
-from app.services.clip_review_service import ReviewDecision, advance_clip_status, approve_clip, assert_publishable
+from app.services.clip_review_service import ReviewDecision, advance_clip_status, approve_clip, assert_publishable, unschedule_clip
 from app.timeutil import iso, now_iso, parse_dt, utcnow
 from app.validation import redact_with_config, validate_post_url
 
@@ -313,6 +313,27 @@ class PublishingService:
             raise ConflictError("A confirmed published post cannot be marked failed.")
         self.repo.update(pub_id, {"status": "failed", "error": (reason or "Marked failed by user")[:2000], "updated_at": now_iso()})
         return self.get(pub_id)
+
+    async def release_deleted(self, job_id: str, clip_index: int) -> Dict[str, Any]:
+        """Forget queued posts the user deleted in Buffer. Buffer is asked about each one, so a post that is
+        still there keeps its duplicate protection; if Buffer cannot be asked, nothing changes."""
+        cfg = load_config()
+        waiting = [p for p in self.repo.list(job_id=job_id, clip_index=clip_index)
+                   if p["status"] in ("queued", "scheduled", "unknown") and p["buffer_post_id"]]
+        gone, still = [], []
+        for pub in waiting:
+            try:
+                await buffer_client.fetch_post(cfg.buffer_api_key, pub["buffer_post_id"])
+                still.append(pub)
+            except buffer_client.PostNotFoundError:
+                gone.append(pub)
+            except Exception as exc:  # noqa: BLE001
+                raise ValidationError(f"Could not check with Buffer, so nothing was changed: {redact_with_config(exc)}")
+        for pub in gone:
+            self.repo.update(pub["id"], {"status": "failed", "buffer_status": "deleted", "error": None, "updated_at": now_iso()})
+        if gone and all(p["status"] == "failed" for p in self.repo.list(job_id=job_id, clip_index=clip_index)):
+            unschedule_clip(job_id, clip_index, "Deleted in Buffer")
+        return {"removed": [p["platform"] for p in gone], "still_in_buffer": [p["platform"] for p in still]}
 
     async def refresh_from_buffer(self, pub_id: str) -> Dict[str, Any]:
         """Sync one post's state from Buffer. Only Buffer's status=sent marks it published."""

@@ -201,6 +201,15 @@ def advance_clip_status(job_id: str, clip_index: int, target: str, note: str = "
     job_store.update_job(job_id, _fn)
 
 
+def unschedule_clip(job_id: str, clip_index: int, note: str) -> None:
+    """Take a clip whose queued posts are all gone back to approved, so it can be posted again."""
+    def _fn(job: Dict[str, Any]) -> None:
+        clip = job_store.get_clip(job, clip_index)
+        if clip["status"] == ClipStatus.SCHEDULED:
+            _history(clip, "lifecycle", ClipStatus.APPROVED, note)
+    job_store.update_job(job_id, _fn)
+
+
 def assert_publishable(clip: Dict[str, Any]) -> None:
     if clip.get("status") not in ClipStatus.PUBLISHABLE:
         raise ConflictError("Only approved clips can be published. Review and approve the clip first.")

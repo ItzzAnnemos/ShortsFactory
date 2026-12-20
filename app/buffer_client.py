@@ -16,6 +16,10 @@ ASSET_POLL_DELAYS = (5, 10, 20, 40, 60)  # seconds; Buffer asks for 5s first, th
 _sleep = asyncio.sleep
 
 
+class PostNotFoundError(RuntimeError):
+    """Buffer no longer has this post (it was deleted there)."""
+
+
 async def _buffer_graphql(api_key: str, query: str, variables: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     if not api_key.strip():
         raise ValueError("Buffer API key is required.")
@@ -206,7 +210,12 @@ async def fetch_post(api_key: str, post_id: str) -> Dict[str, Any]:
       }
     }
     """
-    data = await _buffer_graphql(api_key, query, {"input": {"id": post_id}})
+    try:
+        data = await _buffer_graphql(api_key, query, {"input": {"id": post_id}})
+    except RuntimeError as exc:
+        if "post not found" in str(exc).lower():
+            raise PostNotFoundError("Buffer no longer has this post.") from exc
+        raise
     post = data.get("post")
     if not post:
         raise RuntimeError("Buffer did not return the post.")

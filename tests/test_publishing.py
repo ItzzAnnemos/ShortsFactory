@@ -54,6 +54,8 @@ class FakeBuffer:
         return {"id": pid, "dueAt": due_at, "status": "scheduled"}
 
     async def fetch_post(self, api_key, post_id):
+        if post_id not in self.remote:
+            raise buffer_client.PostNotFoundError("Post not found")
         return self.remote[post_id]
 
 
@@ -278,3 +280,49 @@ def test_one_click_without_channels_does_not_approve(fake_buffer, monkeypatch):
     with pytest.raises(ValidationError):
         post()
     assert job_store.load_job("job000000001")["clips"][0]["status"] == "generated"
+
+
+def released():
+    return asyncio.run(PublishingService().release_deleted("job000000001", 0))
+
+
+def clip_status():
+    return job_store.load_job("job000000001")["clips"][0]["status"]
+
+
+def test_clip_deleted_in_buffer_can_be_posted_again(fake_buffer):
+    _setup()
+    post()
+    fake_buffer.remote.clear()
+    out = released()
+    assert sorted(out["removed"]) == ["instagram", "tiktok", "youtube"] and out["still_in_buffer"] == []
+    assert clip_status() == "approved"
+    assert all(r["ok"] for r in post()["results"]) and len(fake_buffer.posts) == 6
+
+
+def test_post_still_in_buffer_is_not_released(fake_buffer):
+    _setup()
+    post()
+    del fake_buffer.remote["post-1"]  # only the TikTok post was deleted
+    out = released()
+    assert out["removed"] == ["tiktok"] and sorted(out["still_in_buffer"]) == ["instagram", "youtube"]
+    assert clip_status() == "scheduled"
+    assert [r["ok"] for r in post()["results"]] == [True, False, False]  # the other two are not sent twice
+
+
+def test_nothing_is_released_when_buffer_cannot_be_asked(fake_buffer, monkeypatch):
+    _setup()
+    post()
+    fake_fetch = fake_buffer.fetch_post
+    del fake_buffer.remote["post-1"]
+
+    async def flaky(api_key, post_id):
+        if post_id == "post-3":
+            raise RuntimeError("503 Service Unavailable")
+        return await fake_fetch(api_key, post_id)
+
+    monkeypatch.setattr(buffer_client, "fetch_post", flaky)
+    with pytest.raises(ValidationError):
+        released()
+    assert clip_status() == "scheduled"
+    assert {p["status"] for p in PublishingService().list(job_id="job000000001")} == {"queued"}

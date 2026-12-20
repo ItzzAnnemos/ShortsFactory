@@ -3,26 +3,15 @@ let bufferChannels = [];
 let clipFilter = 'all';
 const rerenderWatchers = {};
 
-const CLIP_STATUS_STYLE = {
-  generated: 'border-zinc-600 text-zinc-300', in_review: 'border-sky-500/40 bg-sky-500/10 text-sky-300',
-  approved: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300', scheduled: 'border-indigo-500/40 bg-indigo-500/10 text-indigo-300',
-  published: 'border-violet-500/40 bg-violet-500/10 text-violet-300', submission_required: 'border-amber-500/40 bg-amber-500/10 text-amber-300',
-  submitted: 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300', verified: 'border-emerald-400/60 bg-emerald-400/20 text-emerald-200',
-  rejected: 'border-rose-500/40 bg-rose-500/10 text-rose-300', failed: 'border-rose-500/40 bg-rose-500/10 text-rose-300',
+const CLIP_STATUS = {  // label and pill style; new clips need no label
+  generated: null, in_review: null, approved: ['Approved', ''], scheduled: ['In Buffer queue', 'pill-on'], published: ['Live', 'pill-on'],
+  submission_required: ['Submit it now', 'pill-warn'], submitted: ['Submitted', 'pill-on'], verified: ['Accepted by campaign', 'pill-on'],
+  rejected: ['Rejected', 'pill-bad'], failed: ['Failed', 'pill-bad'],
 };
-const PUB_STATUS_STYLE = {
-  uploading: 'border-zinc-600 text-zinc-300', queued: 'border-indigo-500/40 bg-indigo-500/10 text-indigo-300',
-  scheduled: 'border-indigo-500/40 bg-indigo-500/10 text-indigo-300', published: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300',
-  failed: 'border-rose-500/40 bg-rose-500/10 text-rose-300', unknown: 'border-amber-500/40 bg-amber-500/10 text-amber-300',
-  draft: 'border-zinc-600 text-zinc-300',
-};
-const SEVERITY_STYLE = { high: 'text-rose-300', medium: 'text-amber-300', low: 'text-zinc-400', info: 'text-sky-300' };
+const PUB_STATUS_STYLE = { published: 'pill-on', failed: 'pill-bad', unknown: 'pill-warn' };
+const SEVERITY_STYLE = { high: 'bad', medium: '', low: 'muted', info: 'muted' };
 const REVIEWABLE = ['generated', 'in_review', 'rejected'];
 const PUBLISHABLE = ['approved', 'scheduled', 'published', 'submission_required', 'submitted', 'verified'];
-const METHOD_LABELS = {
-  local_heatmap_transcript: 'Heatmap + Transcript (Local)', groq_llama: 'Groq Llama 3.3', ollama_local: 'Ollama Local',
-  gemini_youtube_multimodal: 'Gemini Multimodal', gemini_transcript_fallback: 'Gemini Transcript',
-};
 
 function setClipFilter(f, rerender = true) {
   clipFilter = f;
@@ -48,44 +37,39 @@ async function loadBufferChannels(showAlert) {
   }
 }
 
-function scoreColor(score) {
-  if (score === null || score === undefined) return 'text-zinc-400 border-zinc-700 bg-zinc-800';
-  if (score >= 85) return 'text-emerald-400 border-emerald-500/40 bg-emerald-500/10';
-  if (score >= 70) return 'text-amber-300 border-amber-500/40 bg-amber-500/10';
-  return 'text-zinc-300 border-zinc-700 bg-zinc-800';
-}
-
 function renderSubScore(label, val) {
   if (val === null || val === undefined) return '';
-  return `<div class="rounded-lg border border-zinc-800 bg-zinc-900/80 px-2.5 py-1.5">
-    <div class="flex justify-between text-[11px] text-zinc-400"><span>${label}</span><span class="font-semibold text-zinc-200">${val}</span></div>
-    <div class="mt-1 h-1 w-full rounded-full bg-zinc-800"><div class="h-full rounded-full bg-violet-500" style="width:${Number(val)}%"></div></div></div>`;
+  return `<div class="meter"><span class="between"><span>${label}</span><b class="num">${val}</b></span><div><div style="width:${Number(val)}%"></div></div></div>`;
 }
 
 function renderResults(job) {
   currentJob = job;
   document.getElementById('resultsSection').classList.remove('hidden');
-  document.getElementById('videoTitle').textContent = (job.video_meta && job.video_meta.title) || 'Extracted Shorts';
   document.getElementById('videoSummary').textContent = job.video_summary || '';
-  document.getElementById('analysisBadge').textContent = METHOD_LABELS[job.analysis_method] || job.analysis_method || 'Analyzed';
   const cBadge = document.getElementById('jobCampaignBadge');
   const snap = job.campaign_snapshot;
   cBadge.classList.toggle('hidden', !snap);
-  if (snap) { cBadge.className = 'pill border-fuchsia-500/40 bg-fuchsia-500/10 text-fuchsia-300'; cBadge.textContent = `Campaign: ${snap.name}`; }
+  if (snap) { cBadge.className = 'pill pill-on'; cBadge.textContent = snap.name; }
   const sBadge = document.getElementById('jobSourceBadge');
   const sc = job.source_check;
   const showSrc = sc && sc.status !== 'no_campaign';
   sBadge.classList.toggle('hidden', !showSrc);
   if (showSrc) {
     sBadge.className = `pill ${sc.approved ? PERMISSION_STYLE.authorized : PERMISSION_STYLE.unverified}`;
-    sBadge.textContent = sc.approved ? 'Source authorized' : `Source ${sc.status.replace('_', ' ')}${sc.acknowledged ? ' (acknowledged)' : ''}`;
+    sBadge.textContent = sc.approved ? 'Video approved by campaign' : `Video ${sc.status.replace('_', ' ')}`;
     sBadge.title = sc.message;
   }
-  const warnEl = document.getElementById('analysisWarnings');
-  const dropped = job.analysis_warnings || [];
-  const notes = [job.analysis_notice, dropped.length ? `Discarded ${dropped.length} candidate(s): ${dropped.join('; ')}` : ''].filter(Boolean);
-  warnEl.classList.toggle('hidden', !notes.length);
-  warnEl.textContent = notes.join(' ');
+  const notice = document.getElementById('analysisNotice');
+  notice.classList.toggle('hidden', !job.analysis_notice);
+  notice.textContent = job.analysis_notice || '';
+  const skipped = job.analysis_warnings || [];
+  document.getElementById('skippedBox').classList.toggle('hidden', !skipped.length);
+  document.getElementById('skippedTitle').textContent = `${skipped.length} weaker moment${skipped.length === 1 ? ' was' : 's were'} left out`;
+  document.getElementById('skippedList').innerHTML = skipped.map(x => `<li>${escapeHtml(x)}</li>`).join('');
+
+  // Filtering only helps when the clips are in different states.
+  const groups = new Set((job.clips || []).map(c => (PUBLISHABLE.includes(c.status) ? 'approved' : ['rejected', 'failed'].includes(c.status) ? 'rejected' : 'new')));
+  document.getElementById('clipFilter').classList.toggle('hidden', groups.size < 2 && clipFilter === 'all');
 
   const grid = document.getElementById('clipsGrid');
   grid.innerHTML = '';
@@ -93,19 +77,21 @@ function renderResults(job) {
     if (!clipVisible(clip)) return;
     const card = document.createElement('div');
     card.id = `clip-card-${idx}`;
-    card.className = 'glass rounded-2xl p-5 grid grid-cols-1 lg:grid-cols-12 gap-6';
+    card.className = 'clip';
     card.innerHTML = clipCardHtml(job, clip, idx);
     grid.appendChild(card);
     loadPublications(idx);
     if (clip.render_status === 'rendering') watchRerender(idx);
   });
-  if (!grid.children.length) grid.innerHTML = '<div class="text-sm text-zinc-500">No clips match this filter.</div>';
+  if (!grid.children.length) grid.innerHTML = '<p>No clips here.</p>';
 }
 
 function refreshCard(idx) {
   const card = document.getElementById(`clip-card-${idx}`);
   if (!card || !currentJob) return;
+  const open = [...card.querySelectorAll('details')].map(d => d.open);  // keep what was unfolded
   card.innerHTML = clipCardHtml(currentJob, currentJob.clips[idx], idx);
+  card.querySelectorAll('details').forEach((d, i) => { d.open = Boolean(open[i]); });
   loadPublications(idx);
 }
 
@@ -116,177 +102,185 @@ async function reloadJobCard(idx) {
 }
 
 function captionEditor(idx, platform, cfg) {
+  const name = `<h4 class="strong">${PLATFORM_NAMES[platform] || escapeHtml(platform)}</h4>`;
+  const tags = value => escapeHtml((value || []).join(' '));
   if (platform === 'youtube') {
-    return `<div class="space-y-1.5 rounded-lg border border-zinc-800 p-2.5"><div class="text-[11px] font-bold uppercase text-red-400">YouTube Shorts</div>
-      <input id="yt-title-${idx}" maxlength="100" class="inp" placeholder="Title (max 100)" value="${escapeHtml(cfg.title || '')}" />
-      <textarea id="yt-desc-${idx}" rows="2" class="inp" placeholder="Description">${escapeHtml(cfg.description || '')}</textarea>
-      <input id="yt-tags-${idx}" class="inp" placeholder="tags (space separated)" value="${escapeHtml((cfg.tags || []).join(' '))}" /></div>`;
+    return `<div class="stack">${name}
+      <label class="lbl">Title<input id="yt-title-${idx}" maxlength="100" class="inp" value="${escapeHtml(cfg.title || '')}" /></label>
+      <label class="lbl">Description<textarea id="yt-desc-${idx}" rows="3" class="inp">${escapeHtml(cfg.description || '')}</textarea></label>
+      <label class="lbl">Tags<input id="yt-tags-${idx}" class="inp" value="${tags(cfg.tags)}" /></label></div>`;
   }
-  const color = platform === 'tiktok' ? 'text-cyan-300' : 'text-pink-400';
-  return `<div class="space-y-1.5 rounded-lg border border-zinc-800 p-2.5"><div class="text-[11px] font-bold uppercase ${color}">${platform}</div>
-    <textarea id="${platform}-cap-${idx}" rows="2" class="inp" placeholder="Caption">${escapeHtml(cfg.caption || '')}</textarea>
-    <input id="${platform}-tags-${idx}" class="inp" placeholder="#hashtags" value="${escapeHtml((cfg.hashtags || []).join(' '))}" /></div>`;
+  return `<div class="stack">${name}
+    <label class="lbl">Caption<textarea id="${platform}-cap-${idx}" rows="3" class="inp">${escapeHtml(cfg.caption || '')}</textarea></label>
+    <label class="lbl">Hashtags<input id="${platform}-tags-${idx}" class="inp" value="${tags(cfg.hashtags)}" /></label></div>`;
+}
+
+function onOff(id, label, on, disabled) {
+  return `<label class="lbl">${label}<select id="${id}" class="inp" ${disabled}><option value="true" ${on ? 'selected' : ''}>On</option><option value="false" ${on ? '' : 'selected'}>Off</option></select></label>`;
 }
 
 function clipCardHtml(job, clip, idx) {
   const s = clip.scores || {};
   const captions = clip.platform_captions || {};
-  const platforms = Object.keys(captions);
   const warnings = clip.compliance_warnings || [];
   const serious = warnings.filter(w => w.severity === 'high');
   const rendering = clip.render_status === 'rendering';
   const locked = !['generated', 'in_review', 'approved', 'rejected', 'failed'].includes(clip.status);
+  const off = locked ? 'disabled' : '';
   const canReview = REVIEWABLE.includes(clip.status) && clip.render_status === 'ready';
   const publishable = PUBLISHABLE.includes(clip.status) && clip.render_status === 'ready';
-  const complianceLabel = { issues_found: 'Issues found', needs_manual_review: 'Needs your review', no_campaign: 'No campaign', not_evaluated: 'Not evaluated' }[clip.compliance_status] || clip.compliance_status;
+  const status = CLIP_STATUS[clip.status];
+  const fit = clip.campaign_suitability_score;
 
   return `
-    <div class="lg:col-span-4 flex flex-col items-center">
-      <div class="relative w-full max-w-[270px] overflow-hidden rounded-xl border border-zinc-800 bg-black shadow-lg">
-        ${rendering ? '<div class="absolute inset-0 z-10 flex items-center justify-center bg-black/70 text-xs text-violet-300">Re-rendering…</div>' : ''}
-        <video controls playsinline preload="metadata" poster="${escapeHtml(clip.thumbnail_url)}" class="aspect-9-16 w-full object-cover"><source src="${escapeHtml(clip.video_url)}" type="video/mp4" /></video>
-      </div>
-      <div class="mt-3 flex w-full max-w-[270px] items-center justify-between text-xs text-zinc-400">
-        <span>${clip.start_seconds}s – ${clip.end_seconds}s (${clip.duration}s)</span>
-        <a href="${escapeHtml(clip.video_url)}" download="${escapeHtml(clip.filename)}" class="btn-secondary">Download</a>
-      </div>
-      ${clip.render_status === 'failed' ? `<p class="mt-2 max-w-[270px] text-xs text-rose-400">Render failed: ${escapeHtml(clip.render_error || '')}</p>` : ''}
+    <div class="clip-media">
+      ${rendering ? '<div class="clip-busy display">Making it again</div>' : ''}
+      <video controls playsinline preload="none" poster="${escapeHtml(clip.thumbnail_url)}" src="${escapeHtml(clip.video_url)}"></video>
     </div>
+    <div class="clip-main">
+      <div class="clip-head">
+        <span class="score display num" title="How likely people are to keep watching, out of 100">${clip.virality_score}</span>
+        <h3 class="clip-title">${escapeHtml(clip.title)}</h3>
+      </div>
+      ${idx === 0 || status || (fit !== null && fit !== undefined) ? `<div class="row">
+        ${idx === 0 ? '<span class="pill">Best pick</span>' : ''}${status ? `<span class="pill ${status[1]}">${status[0]}</span>` : ''}
+        ${fit !== null && fit !== undefined ? `<span class="pill">Fits campaign ${fit}</span>` : ''}</div>` : ''}
+      <p class="clip-caption prewrap small">${escapeHtml(clip.social_caption)}</p>
+      ${clip.render_status === 'failed' ? `<p class="note note-bad small">This clip could not be made: ${escapeHtml(clip.render_error || '')}</p>` : ''}
+      ${serious.map(w => `<p class="note note-bad small">${escapeHtml(w.message)}</p>`).join('')}
+      <div class="clip-post">
+        ${postButtonHtml(job, clip, idx)}
+        <div id="postStatus-${idx}" class="small"></div>
+        <div id="pubList-${idx}" class="stack small"></div>
+      </div>
 
-    <div class="lg:col-span-8 space-y-4">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex flex-wrap items-center gap-2">
-          <span class="rounded-full bg-zinc-800 px-2.5 py-0.5 text-[11px] font-semibold text-zinc-300">${idx === 0 ? 'Best pick' : `#${clip.rank}`}</span>
-          <h3 class="text-base font-bold text-white">${escapeHtml(clip.title)}</h3>
-          <span class="pill ${CLIP_STATUS_STYLE[clip.status] || ''}">${escapeHtml(clip.status.replace('_', ' '))}</span>
+      <details class="more" ontoggle="if (this.open) this.closest('.clip').scrollIntoView({ block: 'start' })">
+        <summary>Edit and details</summary>
+        <div>
+          <details class="fold"><summary>Title and captions</summary>
+            <div class="stack">
+              <label class="lbl">Title<input id="title-${idx}" class="inp" value="${escapeHtml(clip.title)}" /></label>
+              <label class="lbl">Caption<textarea id="caption-${idx}" rows="3" class="inp">${escapeHtml(clip.social_caption)}</textarea></label>
+              <div class="thirds">${Object.keys(captions).map(p => captionEditor(idx, p, captions[p])).join('')}</div>
+              <label class="lbl">Notes for yourself<textarea id="notes-${idx}" rows="2" class="inp">${escapeHtml(clip.notes)}</textarea></label>
+              <div class="row"><button onclick="saveClipEdits(${idx})" class="btn-ok">Save</button>
+                <button onclick="regenerateCaptions(${idx})" class="btn-secondary">Write new platform captions</button></div>
+            </div>
+          </details>
+
+          <details class="fold"><summary>Trim, headline, picture, music</summary>
+            <div class="stack">
+              ${locked ? '<p><span class="warn">This clip is already in the queue, so it can no longer be changed.</span></p>' : ''}
+              <label class="lbl">Opening headline<input id="hook-${idx}" maxlength="70" class="inp" value="${escapeHtml((clip.edit || {}).hook_text || '')}" ${off}/></label>
+              <div class="fields">
+                <label class="lbl">Start (seconds)<input id="start-${idx}" type="number" step="0.1" min="0" class="inp" value="${clip.start_seconds}" ${off}/></label>
+                <label class="lbl">End (seconds)<input id="end-${idx}" type="number" step="0.1" min="0" class="inp" value="${clip.end_seconds}" ${off}/></label>
+                <label class="lbl">Picture<select id="framing-${idx}" class="inp" ${off}><option value="crop" ${clip.framing === 'crop' ? 'selected' : ''}>Follow the person</option><option value="blur" ${clip.framing === 'blur' ? 'selected' : ''}>Show everything</option></select></label>
+                ${onOff(`burn-${idx}`, 'Captions', clip.burn_captions, off)}
+                ${onOff(`music-${idx}`, 'Music', clip.music, off)}
+              </div>
+              <div><button onclick="rerenderClip(${idx})" class="btn-ok" ${locked || rendering ? 'disabled' : ''}>Make it again</button></div>
+            </div>
+          </details>
+
+          <details class="fold"><summary>Choose channels or a time</summary>
+            <div class="stack">${publishable ? publishPanelHtml(idx, clip) : '<p>Approve the clip below first. The Post button does both in one go.</p>'}</div>
+          </details>
+
+          <details class="fold"><summary>Approve or reject without posting</summary>
+            <div class="row">
+              <input id="reviewNote-${idx}" class="inp grow" aria-label="Note" placeholder="Note (optional)" />
+              <button onclick="approveClip(${idx})" class="btn-ok" ${canReview ? '' : 'disabled'}>Approve</button>
+              <button onclick="rejectClip(${idx})" class="btn-danger" ${['generated', 'in_review', 'approved', 'failed'].includes(clip.status) ? '' : 'disabled'}>Reject</button>
+            </div>
+          </details>
+
+          <details class="fold"><summary>Why this clip</summary>
+            <div class="stack">
+              <p>${escapeHtml(clip.reasoning)}</p>
+              <div class="meters">
+                ${renderSubScore('Hook', s.hook_strength)}${renderSubScore('Flow', s.flow)}${renderSubScore('Value', s.value)}${renderSubScore('Shareable', s.shareability)}
+                ${renderSubScore('Opening', s.opening_impact)}${renderSubScore('Makes sense alone', s.context_completeness)}
+                ${renderSubScore('Fits the topic', s.campaign_relevance)}${renderSubScore('Follows the rules', s.compliance)}
+              </div>
+              ${warnings.length ? `<ul class="small">${warnings.map(w => `<li class="${SEVERITY_STYLE[w.severity] || ''}">${escapeHtml(w.message)}</li>`).join('')}</ul>` : ''}
+              <p class="small muted num">From ${fmtClock(clip.start_seconds)} to ${fmtClock(clip.end_seconds)} in the original, ${Math.round(clip.duration)} seconds long.</p>
+              <div><a href="${escapeHtml(clip.video_url)}" download="${escapeHtml(clip.filename)}" class="btn-secondary">Download the clip</a></div>
+            </div>
+          </details>
         </div>
-        <div class="flex gap-2">
-          <div class="rounded-xl border px-3 py-1 text-sm font-bold ${scoreColor(clip.virality_score)}" title="Virality score">${clip.virality_score}<span class="text-[10px] font-normal opacity-75"> viral</span></div>
-          ${clip.campaign_suitability_score !== null && clip.campaign_suitability_score !== undefined ? `<div class="rounded-xl border px-3 py-1 text-sm font-bold ${scoreColor(clip.campaign_suitability_score)}" title="Campaign suitability">${clip.campaign_suitability_score}<span class="text-[10px] font-normal opacity-75"> campaign</span></div>` : ''}
-        </div>
-      </div>
-
-      <p class="text-sm leading-relaxed text-zinc-300">${escapeHtml(clip.reasoning)}</p>
-      <div class="whitespace-pre-line rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 text-xs text-zinc-300">${escapeHtml(clip.social_caption)}</div>
-      ${serious.length ? `<ul class="text-xs">${serious.map(w => `<li class="${SEVERITY_STYLE.high}">• ${escapeHtml(w.message)}</li>`).join('')}</ul>` : ''}
-      ${postButtonHtml(job, clip, idx)}
-      <div id="postStatus-${idx}" class="space-y-1 text-xs"></div>
-      <div id="pubList-${idx}" class="space-y-2"></div>
-
-      <details class="rounded-xl border border-zinc-800 p-3">
-      <summary class="text-xs text-zinc-400 hover:text-zinc-200">More: edit, trim, schedule, scores</summary>
-      <div class="mt-3 space-y-4">
-      <div class="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
-        ${renderSubScore('Hook', s.hook_strength)}${renderSubScore('Flow', s.flow)}${renderSubScore('Value', s.value)}${renderSubScore('Shareable', s.shareability)}
-        ${renderSubScore('Opening impact', s.opening_impact)}${renderSubScore('Context', s.context_completeness)}
-        ${renderSubScore('Relevance', s.campaign_relevance)}${renderSubScore('Compliance (AI est.)', s.compliance)}
-      </div>
-
-      <p class="text-xs leading-relaxed text-zinc-400">${escapeHtml(clip.selection_explanation || clip.reasoning)}</p>
-
-      <div class="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3">
-        <div class="mb-1 flex items-center justify-between text-xs"><span class="font-semibold text-zinc-200">Compliance: ${escapeHtml(complianceLabel)}</span>
-          <span class="text-[10px] text-zinc-500">Advisory — approval is your decision</span></div>
-        ${warnings.length ? `<ul class="space-y-0.5 text-[11px]">${warnings.map(w => `<li class="${SEVERITY_STYLE[w.severity] || ''}">• ${escapeHtml(w.message)}</li>`).join('')}</ul>` : '<p class="text-[11px] text-zinc-500">No automatic warnings.</p>'}
-      </div>
-
-      <details class="rounded-xl border border-zinc-800 bg-zinc-900/40 p-3">
-        <summary class="text-xs font-semibold text-zinc-200">✎ Title, captions & notes</summary>
-        <div class="mt-3 space-y-2">
-          <div><label class="lbl">Title</label><input id="title-${idx}" class="inp" value="${escapeHtml(clip.title)}" /></div>
-          <div><label class="lbl">Base social caption</label><textarea id="caption-${idx}" rows="2" class="inp">${escapeHtml(clip.social_caption)}</textarea></div>
-          <div class="grid grid-cols-1 gap-2 md:grid-cols-3">${platforms.map(p => captionEditor(idx, p, captions[p])).join('') || '<p class="text-xs text-zinc-500">No platform captions yet.</p>'}</div>
-          <div><label class="lbl">Internal notes</label><textarea id="notes-${idx}" rows="2" class="inp">${escapeHtml(clip.notes)}</textarea></div>
-          <div class="flex gap-2"><button onclick="saveClipEdits(${idx})" class="btn-secondary">Save edits</button>
-            <button onclick="regenerateCaptions(${idx})" class="btn-secondary">Regenerate platform captions</button></div>
-        </div>
-      </details>
-
-      <details class="rounded-xl border border-zinc-800 bg-zinc-900/40 p-3">
-        <summary class="text-xs font-semibold text-zinc-200">✂ Trim & re-render ${locked ? '<span class="text-zinc-500">(locked after scheduling)</span>' : ''}</summary>
-        <div class="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
-          <div><label class="lbl">Start (s)</label><input id="start-${idx}" type="number" step="0.1" min="0" class="inp" value="${clip.start_seconds}" ${locked ? 'disabled' : ''}/></div>
-          <div><label class="lbl">End (s)</label><input id="end-${idx}" type="number" step="0.1" min="0" class="inp" value="${clip.end_seconds}" ${locked ? 'disabled' : ''}/></div>
-          <div><label class="lbl">Framing</label><select id="framing-${idx}" class="inp" ${locked ? 'disabled' : ''}><option value="crop" ${clip.framing === 'crop' ? 'selected' : ''}>Follow speaker</option><option value="blur" ${clip.framing === 'blur' ? 'selected' : ''}>Whole picture</option></select></div>
-          <div><label class="lbl">Burned captions</label><select id="burn-${idx}" class="inp" ${locked ? 'disabled' : ''}><option value="true" ${clip.burn_captions ? 'selected' : ''}>On</option><option value="false" ${!clip.burn_captions ? 'selected' : ''}>Off</option></select></div>
-          <div><label class="lbl">Music</label><select id="music-${idx}" class="inp" ${locked ? 'disabled' : ''}><option value="true" ${clip.music ? 'selected' : ''}>On</option><option value="false" ${!clip.music ? 'selected' : ''}>Off</option></select></div>
-          <div class="col-span-2"><label class="lbl">Opening headline</label><input id="hook-${idx}" maxlength="70" class="inp" value="${escapeHtml((clip.edit || {}).hook_text || '')}" ${locked ? 'disabled' : ''}/></div>
-          <div class="flex items-end"><button onclick="rerenderClip(${idx})" class="btn-secondary w-full" ${locked || rendering ? 'disabled' : ''}>Re-render</button></div>
-        </div>
-        <p class="mt-2 text-[11px] text-zinc-500">Source duration: ${(job.video_meta && job.video_meta.duration) || '?'}s. Re-rendering an approved clip sends it back to review.</p>
-      </details>
-
-      <div class="flex flex-wrap items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3">
-        <input id="reviewNote-${idx}" class="inp flex-1 min-w-[180px]" placeholder="Review note (optional)" />
-        <button onclick="approveClip(${idx})" class="btn-ok" ${canReview ? '' : 'disabled'}>Approve</button>
-        <button onclick="rejectClip(${idx})" class="btn-danger" ${['generated', 'in_review', 'approved', 'failed'].includes(clip.status) ? '' : 'disabled'}>Reject</button>
-      </div>
-
-      <div class="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4 space-y-3">
-        <div class="flex items-center justify-between"><span class="text-xs font-semibold text-zinc-200">Publish via Buffer</span>
-          <span class="text-[11px] text-zinc-500">${publishable ? 'Per-platform captions above are used' : 'Approve the clip to enable publishing'}</span></div>
-        ${publishable ? publishPanelHtml(idx, clip) : ''}
-      </div>
-      </div>
       </details>
     </div>`;
 }
 
 const PLATFORM_NAMES = { youtube: 'YouTube', tiktok: 'TikTok', instagram: 'Instagram' };
 
+function postChannels(job) {  // where the Post button sends a clip
+  const allowed = (job.campaign_snapshot && job.campaign_snapshot.allowed_platforms) || [];
+  return bufferChannels.filter(c => c.supported && (!allowed.length || allowed.includes(c.platform)));
+}
+
 function postButtonHtml(job, clip, idx) {
   if (['scheduled', 'published', 'submission_required', 'submitted', 'verified'].includes(clip.status)) return '';
-  if (!bufferChannels.length) return '<p class="text-xs text-amber-300">Add your Buffer API key in Settings to post from here.</p>';
-  const allowed = (job.campaign_snapshot && job.campaign_snapshot.allowed_platforms) || [];
-  const names = [...new Set(bufferChannels.filter(c => c.supported && (!allowed.length || allowed.includes(c.platform))).map(c => PLATFORM_NAMES[c.platform]))];
-  if (!names.length) return '<p class="text-xs text-amber-300">None of your Buffer channels can be used for this campaign.</p>';
-  return `<button id="postBtn-${idx}" onclick="postClip(${idx})" class="btn-primary w-full !py-3 !text-sm" ${clip.render_status === 'ready' ? '' : 'disabled'}>Post to ${names.join(', ')}</button>`;
+  if (!bufferChannels.length) return '<p class="small"><button class="linkish" onclick="openSettings()">Connect Buffer</button> to post from here.</p>';
+  const names = [...new Set(postChannels(job).map(c => PLATFORM_NAMES[c.platform]))];
+  if (!names.length) return '<p class="small"><span class="warn">None of your Buffer channels can be used for this campaign.</span></p>';
+  return `<button id="postBtn-${idx}" onclick="confirmPost(${idx}, postChannels(currentJob), 'postClip(${idx})')" class="btn-primary btn-big" ${clip.render_status === 'ready' ? '' : 'disabled'}>Post</button>
+    <p class="small muted">To ${names.join(', ')}</p>`;
+}
+
+/* Nothing is sent until this dialog is confirmed; Cancel has the focus. `send` is the call to make then. */
+function confirmPost(idx, channels, send, dueAt = null) {
+  openModal('Post this clip?', `<div class="stack">
+      <p class="strong">${escapeHtml(currentJob.clips[idx].title)}</p>
+      <ul class="stack" style="gap: 4px">${channels.map(c => `<li>${PLATFORM_NAMES[c.platform]}: ${escapeHtml(c.displayName || c.name)}</li>`).join('')}</ul>
+      <p class="muted">${dueAt ? `It will be published on ${fmtTime(dueAt)}` : 'It goes into your Buffer queue and will be published at the next free time on each account'}, without asking again.</p></div>`,
+    `<button onclick="closeModal()" class="btn-secondary">Cancel</button><button onclick="closeModal(); ${send}" class="btn-primary">Post to ${channels.length} account${channels.length === 1 ? '' : 's'}</button>`);
 }
 
 async function postClip(idx, acknowledge = false) {
   const btn = document.getElementById(`postBtn-${idx}`);
   const status = document.getElementById(`postStatus-${idx}`);
   btn.disabled = true;
-  status.innerHTML = '<span class="text-zinc-400">Uploading and adding to your Buffer queue…</span>';
+  status.innerHTML = '<b>Uploading and adding to your Buffer queue</b>';
   try {
     const data = await api(`/api/jobs/${currentJobId}/clips/${idx}/post`, { method: 'POST', body: { acknowledge_warnings: acknowledge } });
     const failed = data.results.filter(r => !r.ok && !r.duplicate);
     await reloadJobCard(idx);
-    document.getElementById(`postStatus-${idx}`).innerHTML = failed.map(r => `<div class="text-rose-400">✕ ${escapeHtml(r.channel_name || r.channel_id)}: ${escapeHtml(r.error)}</div>`).join('');
+    document.getElementById(`postStatus-${idx}`).innerHTML = failed.map(r => `<div class="bad">${escapeHtml(r.channel_name || r.channel_id)}: ${escapeHtml(r.error)}</div>`).join('');
     if (!failed.length) toast('Added to your Buffer queue', 'ok');
     refreshBadges();
   } catch (err) {
     btn.disabled = false;
     status.innerHTML = '';
     if (err.body && err.body.confirmation_required === 'compliance_warnings') {
-      openModal('Post despite serious warnings?', `<p class="text-amber-300">${escapeHtml(err.message)}</p>`,
+      openModal('Post despite serious warnings?', `<p>${escapeHtml(err.message)}</p>`,
         `<button onclick="closeModal()" class="btn-secondary">Cancel</button><button onclick="closeModal(); postClip(${idx}, true)" class="btn-danger">Post anyway</button>`);
       return;
     }
-    status.innerHTML = `<span class="text-rose-400">${escapeHtml(err.message)}</span>`;
+    status.innerHTML = `<span class="bad">${escapeHtml(err.message)}</span>`;
   }
 }
 
 function publishPanelHtml(idx, clip) {
-  if (!bufferChannels.length) return '<p class="text-xs text-zinc-500">No Buffer channels loaded. Add your Buffer API key in Settings, then "Refresh Buffer Channels".</p>';
+  if (!bufferChannels.length) return '<p>No Buffer channels found. Add your Buffer key in Settings.</p>';
   const allowed = (currentJob.campaign_snapshot && currentJob.campaign_snapshot.allowed_platforms) || [];
   const pills = bufferChannels.map(ch => {
     const disabled = !ch.supported || (allowed.length && !allowed.includes(ch.platform));
     const why = !ch.supported ? ch.warnings[0] : (disabled ? 'Not allowed by this campaign' : ch.capabilities);
-    return `<label title="${escapeHtml(why || '')}" class="inline-flex items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs ${disabled ? 'opacity-40' : 'cursor-pointer hover:border-violet-500'}">
-      <input type="checkbox" name="ch-${idx}" value="${escapeHtml(ch.id)}" class="accent-violet-500" ${disabled ? 'disabled' : ''}/>
-      <span class="text-[10px] font-bold uppercase text-violet-400">${escapeHtml(ch.service || '')}</span>
-      <span>${escapeHtml(ch.displayName || ch.name)}</span>${ch.warnings.length && ch.supported ? '<span class="text-amber-400">⚠</span>' : ''}</label>`;
+    return `<label title="${escapeHtml(why || '')}" class="check">
+      <input type="checkbox" name="ch-${idx}" value="${escapeHtml(ch.id)}" ${disabled ? 'disabled' : ''}/>
+      <span class="${disabled ? 'muted' : ''}">${escapeHtml(PLATFORM_NAMES[ch.platform] || ch.service || '')}: ${escapeHtml(ch.displayName || ch.name)}${disabled ? ` (${escapeHtml(why || 'not available')})` : ''}</span></label>`;
   }).join('');
-  return `<div class="flex flex-wrap gap-2">${pills}</div>
-    <div class="flex flex-wrap items-center gap-3">
-      <select id="mode-${idx}" onchange="document.getElementById('due-${idx}').classList.toggle('hidden', this.value !== 'customScheduled')" class="inp !w-auto">
-        <option value="addToQueue">Add to Buffer queue</option><option value="customScheduled">Schedule date & time</option></select>
-      <input id="due-${idx}" type="datetime-local" class="inp !w-auto hidden" />
-      <input id="ytcat-${idx}" class="inp !w-20" value="22" title="YouTube category ID (22 = People & Blogs, 24 = Entertainment, 27 = Education)" />
-      <button id="pubBtn-${idx}" onclick="publishClip(${idx})" class="btn-ok ml-auto">Send to Buffer</button>
+  return `<div class="row" style="gap: 10px 20px">${pills}<button class="linkish" onclick="loadBufferChannels(true)">Refresh channels</button></div>
+    <div class="fields">
+      <label class="lbl">When<select id="mode-${idx}" onchange="document.getElementById('dueBox-${idx}').classList.toggle('hidden', this.value !== 'customScheduled')" class="inp">
+        <option value="addToQueue">Next free slot in Buffer</option><option value="customScheduled">Pick a date and time</option></select></label>
+      <label id="dueBox-${idx}" class="lbl hidden">Date and time<input id="due-${idx}" type="datetime-local" class="inp" /></label>
+      <label class="lbl">YouTube category<select id="ytcat-${idx}" class="inp"><option value="22">People and blogs</option><option value="24">Entertainment</option><option value="27">Education</option><option value="17">Sport</option><option value="28">Science and technology</option><option value="23">Comedy</option></select></label>
     </div>
-    <div id="pubStatus-${idx}" class="text-xs"></div>`;
+    <div><button id="pubBtn-${idx}" onclick="publishClip(${idx})" class="btn-ok">Send to Buffer</button></div>
+    <div id="pubStatus-${idx}" class="small"></div>`;
 }
 
 /* ---------- actions ---------- */
@@ -331,8 +325,8 @@ async function approveClip(idx, acknowledge = false) {
     await reloadJobCard(idx);
   } catch (err) {
     if (err.body && err.body.confirmation_required === 'compliance_warnings') {
-      openModal('Approve despite serious warnings?', `<p class="text-amber-300">${escapeHtml(err.message)}</p>
-        <p class="mt-3 text-xs text-zinc-400">Approving records that you reviewed these warnings yourself.</p>`,
+      openModal('Approve despite serious warnings?', `<p class="strong">${escapeHtml(err.message)}</p>
+        <p style="margin-top: 12px">Approving records that you checked these warnings yourself.</p>`,
         `<button onclick="closeModal()" class="btn-secondary">Cancel</button><button onclick="closeModal(); approveClip(${idx}, true)" class="btn-danger">Approve anyway</button>`);
       return;
     }
@@ -370,36 +364,40 @@ function watchRerender(idx) {
     if (job.clips[idx].render_status !== 'rendering') {
       clearInterval(rerenderWatchers[idx]); delete rerenderWatchers[idx];
       currentJob = job; refreshCard(idx);
-      toast(job.clips[idx].render_status === 'ready' ? 'Re-render finished — review the clip again' : 'Re-render failed', job.clips[idx].render_status === 'ready' ? 'ok' : 'error');
+      toast(job.clips[idx].render_status === 'ready' ? 'The new version is ready' : 'The clip could not be made again', job.clips[idx].render_status === 'ready' ? 'ok' : 'error');
     }
   }, 2000);
 }
 
-async function publishClip(idx) {
+async function publishClip(idx, confirmed = false) {
   const checked = [...document.querySelectorAll(`input[name="ch-${idx}"]:checked`)].map(el => el.value);
   const statusEl = document.getElementById(`pubStatus-${idx}`);
-  if (!checked.length) { statusEl.innerHTML = '<span class="text-amber-400">Select at least one channel.</span>'; return; }
+  if (!checked.length) { statusEl.innerHTML = '<span class="warn">Select at least one channel.</span>'; return; }
   const mode = document.getElementById(`mode-${idx}`).value;
   let dueAt = null;
   if (mode === 'customScheduled') {
     dueAt = toIsoFromLocal(document.getElementById(`due-${idx}`).value);
-    if (!dueAt) { statusEl.innerHTML = '<span class="text-amber-400">Pick a date and time.</span>'; return; }
+    if (!dueAt) { statusEl.innerHTML = '<span class="warn">Pick a date and time.</span>'; return; }
+  }
+  if (!confirmed) {
+    confirmPost(idx, bufferChannels.filter(c => checked.includes(c.id)), `publishClip(${idx}, true)`, dueAt);
+    return;
   }
   const btn = document.getElementById(`pubBtn-${idx}`);
   btn.disabled = true;
-  statusEl.innerHTML = '<span class="text-zinc-400">Uploading clip & sending to Buffer…</span>';
+  statusEl.innerHTML = '<b>Uploading and sending to Buffer</b>';
   try {
     const cat = document.getElementById(`ytcat-${idx}`).value.trim() || '22';
     const data = await api(`/api/jobs/${currentJobId}/clips/${idx}/publish`, { method: 'POST',
       body: { targets: checked.map(id => ({ channel_id: id, youtube_category_id: cat })), mode, due_at: dueAt } });
     statusEl.innerHTML = data.results.map(r => r.ok
-      ? `<div class="text-emerald-400">✓ ${escapeHtml(r.platform)} (${escapeHtml(r.channel_name)}): ${escapeHtml(r.publication.status)} — not published until confirmed</div>`
-      : `<div class="${r.duplicate ? 'text-amber-400' : 'text-rose-400'}">✕ ${escapeHtml(r.channel_name || r.channel_id)}: ${escapeHtml(r.error)}</div>`).join('');
+      ? `<div>${escapeHtml(PLATFORM_NAMES[r.platform] || r.platform)} (${escapeHtml(r.channel_name)}): ${escapeHtml(r.publication.status)}</div>`
+      : `<div class="${r.duplicate ? '' : 'bad'}">${escapeHtml(r.channel_name || r.channel_id)}: ${escapeHtml(r.error)}</div>`).join('');
     currentJob = await api(`/api/jobs/${currentJobId}`);
     loadPublications(idx);
     refreshBadges();
   } catch (err) {
-    statusEl.innerHTML = `<span class="text-rose-400">${escapeHtml(err.message)}</span>`;
+    statusEl.innerHTML = `<span class="bad">${escapeHtml(err.message)}</span>`;
   } finally { btn.disabled = false; }
 }
 
@@ -410,22 +408,30 @@ async function loadPublications(idx) {
   const data = await api(`/api/publishing?job_id=${currentJobId}&clip_index=${idx}`).catch(() => ({ publications: [] }));
   autoCheckPublications(data.publications, idx);
   el.innerHTML = data.publications.map(p => `
-    <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-xs">
-      <div class="space-y-0.5">
-        <div><span class="pill ${PUB_STATUS_STYLE[p.status] || ''}">${escapeHtml(p.status)}</span>
-          <span class="ml-1 font-semibold uppercase text-violet-300">${escapeHtml(p.platform)}</span> · ${escapeHtml(p.channel_name || p.channel_id)}</div>
-        <div class="text-[11px] text-zinc-500">${p.scheduled_at ? 'Scheduled ' + fmtTime(p.scheduled_at) + ' · ' : ''}${p.buffer_post_id ? 'Buffer ' + escapeHtml(p.buffer_post_id) : ''}
-          ${p.published_at ? ` · Published ${fmtTime(p.published_at)} (${escapeHtml(p.published_source)})` : ''}
-          ${p.published_url ? ` · <a class="text-violet-400 hover:underline" href="${escapeHtml(p.published_url)}" target="_blank" rel="noopener">view post</a>` : ''}</div>
-        ${p.error ? `<div class="text-[11px] text-rose-400">${escapeHtml(p.error)}</div>` : ''}
-      </div>
-      <div class="flex gap-1">
-        ${['queued', 'scheduled', 'unknown'].includes(p.status) ? `
-          <button onclick="refreshPublication('${p.id}', ${idx})" class="btn-secondary">Check Buffer</button>
-          <button onclick="openConfirmPublished('${p.id}', ${idx}, '${p.platform}')" class="btn-ok">Confirm published</button>
-          <button onclick="markPublicationFailed('${p.id}', ${idx})" class="btn-danger">Mark failed</button>` : ''}
-      </div>
-    </div>`).join('');
+    <div class="pub">
+      <div class="between"><b>${escapeHtml(PLATFORM_NAMES[p.platform] || p.platform)}</b>${p.buffer_status === 'deleted' ? '<span class="pill">Deleted in Buffer</span>' : `<span class="pill ${PUB_STATUS_STYLE[p.status] || ''}">${escapeHtml(p.status)}</span>`}</div>
+      ${p.scheduled_at && !p.published_at && p.status !== 'failed' ? `<div class="muted">Planned for ${fmtTime(p.scheduled_at)}</div>` : ''}
+      ${p.published_at ? `<div class="muted">Live since ${fmtTime(p.published_at)}</div>` : ''}
+      ${p.published_url ? `<div><a href="${escapeHtml(p.published_url)}" target="_blank" rel="noopener">See the post</a></div>` : ''}
+      ${p.error ? `<div class="bad">${escapeHtml(p.error)}</div>` : ''}
+      ${['queued', 'scheduled', 'unknown'].includes(p.status) ? `<div class="row" style="gap: 4px 14px">
+        <button onclick="refreshPublication('${p.id}', ${idx})" class="linkish">Check Buffer</button>
+        <button onclick="openConfirmPublished('${p.id}', ${idx}, '${p.platform}')" class="linkish">It is live</button>
+        <button onclick="markPublicationFailed('${p.id}', ${idx})" class="linkish">It failed</button></div>` : ''}
+    </div>`).join('') + (data.publications.some(p => ['queued', 'scheduled', 'unknown'].includes(p.status))
+    ? `<div><button onclick="deletedInBuffer(${idx}, this)" class="btn-secondary">I deleted it in Buffer</button></div>` : '');
+}
+
+/* The server checks with Buffer first, so a post that is still there cannot be sent twice. */
+async function deletedInBuffer(idx, btn) {
+  btn.disabled = true;
+  const names = list => list.map(p => PLATFORM_NAMES[p] || p).join(', ');
+  try {
+    const r = await api(`/api/jobs/${currentJobId}/clips/${idx}/deleted-in-buffer`, { method: 'POST' });
+    if (r.still_in_buffer.length) toast(`Still in Buffer: ${names(r.still_in_buffer)}. Delete it there first.`, 'warn');
+    else toast('Removed. You can post this clip again', 'ok');
+    await reloadJobCard(idx);
+  } catch (err) { btn.disabled = false; toast(err.message, 'error'); }
 }
 
 const autoChecked = new Set();
@@ -439,7 +445,7 @@ function autoCheckPublications(publications, idx) {
 async function refreshPublication(id, idx) {
   try {
     const r = await api(`/api/publishing/${id}/refresh`, { method: 'POST' });
-    const msg = { published: 'Buffer confirms it was sent — submission task created', unavailable: `Buffer unavailable: ${r.sync_error || ''}. Use "Confirm published" instead.` }[r.sync]
+    const msg = { published: 'Buffer confirms it is live. A submission task was created', unavailable: `Buffer unavailable: ${r.sync_error || ''}. Use "It is live" instead.` }[r.sync]
       || `Buffer status: ${r.sync}. Still not published.`;
     toast(msg, r.sync === 'published' ? 'ok' : (r.sync === 'unavailable' ? 'warn' : 'info'));
     await reloadJobCard(idx);
@@ -449,11 +455,10 @@ async function refreshPublication(id, idx) {
 
 function openConfirmPublished(id, idx, platform) {
   openModal('Confirm the post is live', `
-    <p class="text-xs text-zinc-400">Open the post on ${escapeHtml(platform)} and copy its public URL and the time it actually went live.
-    The submission deadline is counted from this time — not from the scheduled time.</p>
-    <div class="mt-3 space-y-3">
-      <div><label class="lbl">Public post URL</label><input id="cpUrl" class="inp" placeholder="https://..." /></div>
-      <div><label class="lbl">Actual publication time (your local time)</label><input id="cpAt" type="datetime-local" class="inp" value="${nowLocalInput()}" /></div>
+    <div class="stack"><p>Open the post on ${escapeHtml(PLATFORM_NAMES[platform] || platform)} and copy its public URL and the time it actually went live.
+    The submission deadline is counted from this time, not from the scheduled time.</p>
+      <label class="lbl">Link to the post<input id="cpUrl" class="inp" placeholder="https://" /></label>
+      <label class="lbl">When it went live (your time)<input id="cpAt" type="datetime-local" class="inp" value="${nowLocalInput()}" /></label>
     </div>`,
     `<button onclick="closeModal()" class="btn-secondary">Cancel</button><button onclick="confirmPublished('${id}', ${idx})" class="btn-ok">Confirm</button>`);
 }

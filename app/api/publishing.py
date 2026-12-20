@@ -29,6 +29,11 @@ async def post_everywhere(job_id: str, clip_index: int, req: PostEverywhere) -> 
     return await PublishingService().post_everywhere(job_id, clip_index, req.acknowledge_warnings)
 
 
+@router.post("/jobs/{job_id}/clips/{clip_index}/deleted-in-buffer")
+async def deleted_in_buffer(job_id: str, clip_index: int) -> Dict[str, Any]:
+    return await PublishingService().release_deleted(job_id, clip_index)
+
+
 @router.get("/publishing")
 def list_publications(job_id: str = "", clip_index: Optional[int] = None, campaign_id: str = "", status: str = "") -> Dict[str, Any]:
     return {"publications": PublishingService().list(job_id=job_id or None, clip_index=clip_index,

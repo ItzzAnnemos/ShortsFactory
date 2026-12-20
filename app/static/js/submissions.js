@@ -2,14 +2,8 @@
 let submissionsCache = [];
 let countdownTimer = null;
 
-const SUB_STATUS_STYLE = {
-  pending: 'border-amber-500/40 bg-amber-500/10 text-amber-300', submitted: 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300',
-  approved: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300', rejected: 'border-rose-500/40 bg-rose-500/10 text-rose-300',
-};
-const DEADLINE_STYLE = {
-  open: 'text-emerald-300', approaching: 'text-amber-300 font-bold animate-pulse', overdue: 'text-rose-400 font-bold',
-  met: 'text-emerald-400', missed: 'text-rose-400', awaiting_publication_time: 'text-amber-300', no_deadline: 'text-zinc-500',
-};
+const SUB_STATUS_STYLE = { pending: 'pill-warn', submitted: '', approved: 'pill-on', rejected: 'pill-bad' };
+const DEADLINE_STYLE = { open: 'strong', approaching: 'strong warn', overdue: 'bad', met: '', missed: 'bad', awaiting_publication_time: '', no_deadline: 'muted' };
 
 tabLoaders.submissions = () => loadSubmissions();
 
@@ -49,31 +43,25 @@ function tickCountdowns() {
 function renderSubmissions() {
   const el = document.getElementById('submissionList');
   if (!submissionsCache.length) {
-    el.innerHTML = '<div class="glass rounded-2xl p-6 text-sm text-zinc-400">No submissions yet. They are created automatically when you confirm that a campaign clip is published, or use "Track a manual post".</div>';
+    el.innerHTML = '<p>No submissions yet. One is created when you confirm that a campaign clip is live. For posts made outside this app, use "Track a manual post".</p>';
     return;
   }
   el.innerHTML = submissionsCache.map(s => `
-    <div class="glass rounded-2xl p-4">
-      <div class="flex flex-wrap items-start gap-4">
-        ${s.clip_thumbnail_url ? `<img src="${escapeHtml(s.clip_thumbnail_url)}" class="h-24 w-[54px] rounded-md object-cover" alt="" />` : ''}
-        <div class="min-w-[240px] flex-1 space-y-1 text-xs">
-          <div class="flex flex-wrap items-center gap-2">
-            <span class="pill ${SUB_STATUS_STYLE[s.status]}">${s.status}</span>
-            <span class="font-semibold uppercase text-violet-300">${escapeHtml(s.platform)}</span>
-            <span class="text-zinc-300">${escapeHtml(s.social_account || '')}</span>
-            <span class="text-zinc-500">· ${escapeHtml(s.campaign_name || '')}</span>
-          </div>
-          <div class="text-sm font-semibold text-white">${escapeHtml(s.clip_title || `Clip ${s.clip_index + 1}`)}</div>
-          <div id="cd-${s.id}" class="${DEADLINE_STYLE[s.deadline_state] || ''}">${escapeHtml(deadlineText(s))}</div>
-          <div class="text-zinc-400">Published: ${s.published_at ? `${fmtTime(s.published_at)} <span class="text-zinc-500">(${escapeHtml(s.published_at_source || '')})</span>` : '<span class="text-amber-300">not confirmed</span>'}
-            ${s.published_url ? ` · <a href="${escapeHtml(s.published_url)}" target="_blank" rel="noopener" class="text-violet-400 hover:underline">post</a>` : ' · <span class="text-amber-300">no URL</span>'}</div>
-          ${s.submitted_at ? `<div class="text-zinc-400">Submitted: ${fmtTime(s.submitted_at)}${s.submission_url ? ` · <a href="${escapeHtml(s.submission_url)}" target="_blank" rel="noopener" class="text-violet-400 hover:underline">submission</a>` : ''}</div>` : ''}
-          ${s.rejection_reason ? `<div class="text-rose-300">Rejected: ${escapeHtml(s.rejection_reason)}</div>` : ''}
-          ${s.views_total !== null || s.confirmed_earnings !== null ? `<div class="text-zinc-400">Views ${fmtNum(s.views_total)} · eligible ${fmtNum(s.views_eligible)} · approved ${fmtNum(s.views_approved)} · confirmed ${fmtMoney(s.confirmed_earnings)}</div>` : ''}
-        </div>
-        <div class="flex flex-wrap gap-1">${submissionActions(s)}</div>
+    <article class="box sub">
+      ${s.clip_thumbnail_url ? `<img src="${escapeHtml(s.clip_thumbnail_url)}" alt="" />` : '<span></span>'}
+      <div class="stack" style="gap: 6px">
+        <div class="row"><span class="pill ${SUB_STATUS_STYLE[s.status]}">${s.status}</span>
+          <span>${escapeHtml(PLATFORM_NAMES[s.platform] || s.platform)}${s.social_account ? `, ${escapeHtml(s.social_account)}` : ''}${s.campaign_name ? `, ${escapeHtml(s.campaign_name)}` : ''}</span></div>
+        <h3 class="job-title">${escapeHtml(s.clip_title || `Clip ${s.clip_index + 1}`)}</h3>
+        <div><span id="cd-${s.id}" class="num ${DEADLINE_STYLE[s.deadline_state] || ''}">${escapeHtml(deadlineText(s))}</span></div>
+        <div class="small">${s.published_at ? `Live since ${fmtTime(s.published_at)}` : '<span class="warn">Publication time not confirmed</span>'}
+          ${s.published_url ? `<a href="${escapeHtml(s.published_url)}" target="_blank" rel="noopener">See the post</a>` : '<span class="warn">No link yet</span>'}</div>
+        ${s.submitted_at ? `<div class="small">Submitted ${fmtTime(s.submitted_at)} ${s.submission_url ? `<a href="${escapeHtml(s.submission_url)}" target="_blank" rel="noopener">See the submission</a>` : ''}</div>` : ''}
+        ${s.rejection_reason ? `<div class="bad">Rejected: ${escapeHtml(s.rejection_reason)}</div>` : ''}
+        ${s.views_total !== null || s.confirmed_earnings !== null ? `<div class="small num">Views ${fmtNum(s.views_total)}, eligible ${fmtNum(s.views_eligible)}, approved ${fmtNum(s.views_approved)}. Earned ${fmtMoney(s.confirmed_earnings)}</div>` : ''}
+        <div class="row" style="margin-top: 6px">${submissionActions(s)}</div>
       </div>
-    </div>`).join('');
+    </article>`).join('');
 }
 
 function submissionActions(s) {
@@ -88,7 +76,7 @@ function submissionActions(s) {
     b.push(`<button onclick="reviewSubmission('${s.id}', 'approved')" class="btn-ok">Approved</button>`);
     b.push(`<button onclick="reviewSubmission('${s.id}', 'rejected')" class="btn-danger">Rejected</button>`);
   }
-  b.push(`<button onclick="openMetrics('${s.id}')" class="btn-secondary">Views & earnings</button>`);
+  b.push(`<button onclick="openMetrics('${s.id}')" class="btn-secondary">Views and earnings</button>`);
   b.push(`<button onclick="openSubmissionHistory('${s.id}')" class="btn-secondary">History</button>`);
   return b.join('');
 }
@@ -97,10 +85,10 @@ function openConfirmSubmissionPublished(id) {
   const s = submissionsCache.find(x => x.id === id);
   const local = s.published_at ? new Date(new Date(s.published_at).getTime() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : nowLocalInput();
   openModal('Confirm publication', `
-    <p class="text-xs text-zinc-400">Use the time the post actually went live on ${escapeHtml(s.platform)}. The deadline is calculated from it.</p>
-    <div class="mt-3 space-y-3">
-      <div><label class="lbl">Public post URL</label><input id="spUrl" class="inp" value="${escapeHtml(s.published_url || '')}" placeholder="https://..." /></div>
-      <div><label class="lbl">Actual publication time (local)</label><input id="spAt" type="datetime-local" class="inp" value="${local}" /></div>
+    <p>Use the time the post actually went live on ${escapeHtml(s.platform)}. The deadline is calculated from it.</p>
+    <div class="stack" style="margin-top: 14px">
+      <label class="lbl">Public post URL<input id="spUrl" class="inp" value="${escapeHtml(s.published_url || '')}" placeholder="https://" /></label>
+      <label class="lbl">Actual publication time (local)<input id="spAt" type="datetime-local" class="inp" value="${local}" /></label>
     </div>`,
     `<button onclick="closeModal()" class="btn-secondary">Cancel</button><button onclick="saveSubmissionPublication('${id}')" class="btn-ok">Save</button>`);
 }
@@ -109,17 +97,17 @@ async function saveSubmissionPublication(id) {
   try {
     await api(`/api/submissions/${id}`, { method: 'PUT', body: {
       published_url: document.getElementById('spUrl').value.trim() || null, published_at: toIsoFromLocal(document.getElementById('spAt').value) } });
-    closeModal(); toast('Publication confirmed — deadline started', 'ok'); loadSubmissions(); refreshBadges();
+    closeModal(); toast('Confirmed. The deadline has started', 'ok'); loadSubmissions(); refreshBadges();
   } catch (err) { toast(err.message, 'error'); }
 }
 
 function openMarkSubmitted(id) {
   openModal('Mark as submitted', `
-    <p class="text-xs text-zinc-400">Only do this after you have actually submitted the post on ContentRewards.</p>
-    <div class="mt-3 space-y-3">
-      <div><label class="lbl">Submitted at (local)</label><input id="msAt" type="datetime-local" class="inp" value="${nowLocalInput()}" /></div>
-      <div><label class="lbl">Submission URL / reference (optional)</label><input id="msUrl" class="inp" placeholder="https://contentrewards.com/..." /></div>
-      <div><label class="lbl">Note</label><input id="msNote" class="inp" /></div>
+    <p>Only do this after you have actually submitted the post on ContentRewards.</p>
+    <div class="stack" style="margin-top: 14px">
+      <label class="lbl">Submitted at (local)<input id="msAt" type="datetime-local" class="inp" value="${nowLocalInput()}" /></label>
+      <label class="lbl">Submission URL / reference (optional)<input id="msUrl" class="inp" placeholder="https://contentrewards.com/..." /></label>
+      <label class="lbl">Note<input id="msNote" class="inp" /></label>
     </div>`,
     `<button onclick="closeModal()" class="btn-secondary">Cancel</button><button onclick="markSubmitted('${id}')" class="btn-ok">Mark submitted</button>`);
 }
@@ -148,14 +136,14 @@ async function reviewSubmission(id, outcome) {
 function openMetrics(id) {
   const s = submissionsCache.find(x => x.id === id);
   const v = x => (x === null || x === undefined ? '' : x);
-  openModal('Views & earnings', `
-    <p class="text-xs text-zinc-400">Enter the numbers shown by the campaign. Estimates use <b>eligible</b> and <b>approved</b> views only, never total views.</p>
-    <div class="mt-3 grid grid-cols-2 gap-3">
-      <div><label class="lbl">Total views</label><input id="mTotal" type="number" min="0" class="inp" value="${v(s.views_total)}" /></div>
-      <div><label class="lbl">Eligible views</label><input id="mEligible" type="number" min="0" class="inp" value="${v(s.views_eligible)}" ${s.status === 'rejected' ? 'disabled' : ''}/></div>
-      <div><label class="lbl">Approved views ${s.status !== 'approved' ? '(after approval)' : ''}</label><input id="mApproved" type="number" min="0" class="inp" value="${v(s.views_approved)}" ${s.status !== 'approved' ? 'disabled' : ''}/></div>
-      <div><label class="lbl">Confirmed earnings ($)</label><input id="mConfirmed" type="number" min="0" step="0.01" class="inp" value="${v(s.confirmed_earnings)}" ${!['submitted', 'approved'].includes(s.status) ? 'disabled' : ''}/></div>
-      <div class="col-span-2"><label class="lbl">Note</label><input id="mNote" class="inp" /></div>
+  openModal('Views and earnings', `
+    <p>Enter the numbers shown by the campaign. Estimates use <b>eligible</b> and <b>approved</b> views only, never total views.</p>
+    <div class="fields-2" style="margin-top: 14px">
+      <label class="lbl">Total views<input id="mTotal" type="number" min="0" class="inp" value="${v(s.views_total)}" /></label>
+      <label class="lbl">Eligible views<input id="mEligible" type="number" min="0" class="inp" value="${v(s.views_eligible)}" ${s.status === 'rejected' ? 'disabled' : ''}/></label>
+      <label class="lbl">Approved views ${s.status !== 'approved' ? '(after approval)' : ''}<input id="mApproved" type="number" min="0" class="inp" value="${v(s.views_approved)}" ${s.status !== 'approved' ? 'disabled' : ''}/></label>
+      <label class="lbl">Confirmed earnings ($)<input id="mConfirmed" type="number" min="0" step="0.01" class="inp" value="${v(s.confirmed_earnings)}" ${!['submitted', 'approved'].includes(s.status) ? 'disabled' : ''}/></label>
+      <label class="lbl span-all">Note<input id="mNote" class="inp" /></label>
     </div>`,
     `<button onclick="closeModal()" class="btn-secondary">Cancel</button><button onclick="saveMetrics('${id}')" class="btn-primary">Save snapshot</button>`);
 }
@@ -172,8 +160,8 @@ async function saveMetrics(id) {
 async function openSubmissionHistory(id) {
   const s = await api(`/api/submissions/${id}`);
   openModal('Submission history', `
-    <ul class="space-y-1 text-xs">${s.events.map(e => `<li><span class="text-zinc-500">${fmtTime(e.at)}</span> · <b>${escapeHtml(e.event)}</b>${e.from_status && e.from_status !== e.to_status ? ` (${escapeHtml(e.from_status)} → ${escapeHtml(e.to_status)})` : ''} ${escapeHtml(e.detail || '')}</li>`).join('')}</ul>
-    ${s.snapshots.length ? `<h4 class="mt-4 text-xs font-semibold text-zinc-300">Metric snapshots</h4><ul class="mt-1 space-y-1 text-xs">${s.snapshots.map(m => `<li><span class="text-zinc-500">${fmtTime(m.recorded_at)}</span> · views ${fmtNum(m.views_total)} / eligible ${fmtNum(m.views_eligible)} / approved ${fmtNum(m.views_approved)} · confirmed ${fmtMoney(m.confirmed_earnings)} ${escapeHtml(m.note || '')}</li>`).join('')}</ul>` : ''}`);
+    <ul class="stack small" style="gap: 6px">${s.events.map(e => `<li><span class="muted">${fmtTime(e.at)}</span> · <b>${escapeHtml(e.event)}</b>${e.from_status && e.from_status !== e.to_status ? ` (${escapeHtml(e.from_status)} → ${escapeHtml(e.to_status)})` : ''} ${escapeHtml(e.detail || '')}</li>`).join('')}</ul>
+    ${s.snapshots.length ? `<h4 class="strong" style="margin: 18px 0 6px">Views and earnings over time</h4><ul class="stack small" style="gap: 6px">${s.snapshots.map(m => `<li><span class="muted">${fmtTime(m.recorded_at)}</span> · views ${fmtNum(m.views_total)} / eligible ${fmtNum(m.views_eligible)} / approved ${fmtNum(m.views_approved)} · confirmed ${fmtMoney(m.confirmed_earnings)} ${escapeHtml(m.note || '')}</li>`).join('')}</ul>` : ''}`);
 }
 
 /* ---------- manual submission (post made outside Buffer) ---------- */
@@ -181,13 +169,13 @@ async function openManualSubmission() {
   const jobs = (await api('/api/jobs?limit=100')).jobs.filter(j => j.campaign_id);
   if (!jobs.length) { toast('Create a clipping job linked to a campaign first.', 'warn'); return; }
   openModal('Track a post you published manually', `
-    <div class="grid grid-cols-2 gap-3">
-      <div class="col-span-2"><label class="lbl">Job</label><select id="mjJob" onchange="fillManualClips()" class="inp">${jobs.map(j => `<option value="${j.job_id}" data-campaign="${j.campaign_id}">${escapeHtml((j.video_title || j.youtube_url).slice(0, 50))} · ${escapeHtml(j.campaign_name || '')}</option>`).join('')}</select></div>
-      <div class="col-span-2"><label class="lbl">Approved clip</label><select id="mjClip" class="inp"></select></div>
-      <div><label class="lbl">Platform</label><select id="mjPlatform" class="inp"><option>tiktok</option><option>instagram</option><option>youtube</option></select></div>
-      <div><label class="lbl">Account</label><input id="mjAccount" class="inp" placeholder="@handle" /></div>
-      <div class="col-span-2"><label class="lbl">Public post URL</label><input id="mjUrl" class="inp" /></div>
-      <div class="col-span-2"><label class="lbl">Actual publication time (local)</label><input id="mjAt" type="datetime-local" class="inp" value="${nowLocalInput()}" /></div>
+    <div class="fields-2">
+      <label class="lbl span-all">Job<select id="mjJob" onchange="fillManualClips()" class="inp">${jobs.map(j => `<option value="${j.job_id}" data-campaign="${j.campaign_id}">${escapeHtml((j.video_title || j.youtube_url).slice(0, 50))} · ${escapeHtml(j.campaign_name || '')}</option>`).join('')}</select></label>
+      <label class="lbl span-all">Approved clip<select id="mjClip" class="inp"></select></label>
+      <label class="lbl">Platform<select id="mjPlatform" class="inp"><option>tiktok</option><option>instagram</option><option>youtube</option></select></label>
+      <label class="lbl">Account<input id="mjAccount" class="inp" placeholder="@handle" /></label>
+      <label class="lbl span-all">Public post URL<input id="mjUrl" class="inp" /></label>
+      <label class="lbl span-all">Actual publication time (local)<input id="mjAt" type="datetime-local" class="inp" value="${nowLocalInput()}" /></label>
     </div>`,
     '<button onclick="closeModal()" class="btn-secondary">Cancel</button><button onclick="createManualSubmission()" class="btn-ok">Create submission</button>');
   fillManualClips();
@@ -208,6 +196,6 @@ async function createManualSubmission() {
       campaign_id: sel.selectedOptions[0].dataset.campaign, job_id: sel.value, clip_index: Number(document.getElementById('mjClip').value),
       platform: document.getElementById('mjPlatform').value, social_account: document.getElementById('mjAccount').value.trim(),
       published_url: document.getElementById('mjUrl').value.trim() || null, published_at: toIsoFromLocal(document.getElementById('mjAt').value) } });
-    closeModal(); toast('Submission created — deadline started', 'ok'); loadSubmissions(); refreshBadges();
+    closeModal(); toast('Submission created. The deadline has started', 'ok'); loadSubmissions(); refreshBadges();
   } catch (err) { toast(err.message, 'error'); }
 }

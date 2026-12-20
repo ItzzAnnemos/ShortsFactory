@@ -1,15 +1,6 @@
 /* Campaign management + campaign selection in the clipping form. */
-const STATUS_STYLE = {
-  draft: 'border-zinc-600 text-zinc-300', active: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300',
-  paused: 'border-amber-500/40 bg-amber-500/10 text-amber-300', completed: 'border-sky-500/40 bg-sky-500/10 text-sky-300',
-  archived: 'border-zinc-700 bg-zinc-800 text-zinc-500',
-};
-const PERMISSION_STYLE = {
-  authorized: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300',
-  restricted: 'border-amber-500/40 bg-amber-500/10 text-amber-300',
-  unverified: 'border-rose-500/40 bg-rose-500/10 text-rose-300',
-  not_listed: 'border-rose-500/40 bg-rose-500/10 text-rose-300',
-};
+const STATUS_STYLE = { draft: '', active: 'pill-on', paused: 'pill-warn', completed: '', archived: '' };
+const PERMISSION_STYLE = { authorized: 'pill-on', restricted: 'pill-warn', unverified: 'pill-bad', not_listed: 'pill-bad' };
 
 tabLoaders.campaigns = () => loadCampaigns();
 
@@ -19,7 +10,7 @@ async function refreshCampaignSelects() {
   const usable = campaignsCache.filter(c => !['archived', 'completed'].includes(c.status));
   const jobSel = document.getElementById('jobCampaign');
   const prev = jobSel.value;
-  jobSel.innerHTML = '<option value="">No campaign (free clipping)</option>' +
+  jobSel.innerHTML = '<option value="">None</option>' +
     usable.map(c => `<option value="${c.id}">${escapeHtml(c.name)} (${c.status})</option>`).join('');
   if (usable.some(c => c.id === prev)) jobSel.value = prev;
   const subSel = document.getElementById('subFilterCampaign');
@@ -40,11 +31,10 @@ function onJobCampaignChange() {
   if (c.allowed_platforms.length) bits.push(`Platforms: ${c.allowed_platforms.join(', ')}`);
   if (c.required_hashtags.length) bits.push(`Hashtags: ${c.required_hashtags.join(' ')}`);
   if (c.submission_deadline_minutes) bits.push(`Submit within ${c.submission_deadline_minutes} min of publishing`);
-  if (c.cpm !== null) bits.push(`CPM $${c.cpm}`);
-  const sources = c.sources.map(s => `<button type="button" onclick="useSource('${jsArg(s.url)}')" class="pill ${PERMISSION_STYLE[s.permission]} hover:brightness-125">${escapeHtml(s.permission)} · ${escapeHtml(s.url.slice(0, 48))}</button>`).join(' ');
-  info.innerHTML = `<div class="font-semibold text-zinc-100">${escapeHtml(c.name)}</div>
-    <div class="mt-1 text-zinc-400">${bits.map(escapeHtml).join(' · ') || 'No specific requirements'}</div>
-    ${c.sources.length ? `<div class="mt-2 flex flex-wrap gap-1">${sources}</div>` : '<div class="mt-2 text-amber-300">This campaign has no source videos listed yet.</div>'}`;
+  if (c.cpm !== null) bits.push(`Pays ${fmtMoney(c.cpm)} per 1,000 views`);
+  const sources = c.sources.map(s => `<button type="button" onclick="useSource('${jsArg(s.url)}')" class="pill ${PERMISSION_STYLE[s.permission]}">${escapeHtml(s.permission)}: ${escapeHtml(s.url.slice(0, 48))}</button>`).join(' ');
+  info.innerHTML = `<ul>${bits.map(b => `<li>${escapeHtml(b)}</li>`).join('') || '<li>No specific requirements</li>'}</ul>
+    ${c.sources.length ? `<div class="row">${sources}</div>` : '<div><span class="warn">This campaign has no source videos listed yet.</span></div>'}`;
   info.classList.remove('hidden');
   checkJobSource();
 }
@@ -67,7 +57,7 @@ function checkJobSource() {
     if (!cid || !url) { el.classList.add('hidden'); return; }
     try {
       const r = await api(`/api/campaigns/${cid}/check-source?url=${encodeURIComponent(url)}`);
-      el.className = `rounded-xl border p-3 text-xs ${r.approved ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300' : 'border-rose-500/40 bg-rose-500/10 text-rose-300'}`;
+      el.className = `note ${r.approved ? 'note-ok' : 'note-bad'}`;
       el.textContent = r.message;
     } catch { el.classList.add('hidden'); }
   }, 300);
@@ -82,47 +72,45 @@ async function loadCampaigns() {
   const stats = Object.fromEntries((overview.campaigns || []).map(s => [s.campaign_id, s]));
   const list = document.getElementById('campaignList');
   if (!data.campaigns.length) {
-    list.innerHTML = '<div class="glass rounded-2xl p-6 text-sm text-zinc-400">No campaigns yet. Create one for each ContentRewards campaign you join.</div>';
+    list.innerHTML = '<p>No campaigns yet. Create one for each ContentRewards campaign you join.</p>';
     return;
   }
   list.innerHTML = data.campaigns.map(c => {
     const s = stats[c.id] || {};
     return `
-    <div class="glass rounded-2xl p-5 space-y-3">
-      <div class="flex items-start justify-between gap-3">
-        <div>
-          <div class="flex items-center gap-2"><h3 class="font-semibold text-white">${escapeHtml(c.name)}</h3>
-            <span class="pill ${STATUS_STYLE[c.status]}">${c.status}</span></div>
-          <p class="text-[11px] text-zinc-500">${escapeHtml(c.provider)}${c.campaign_url ? ` · <a class="text-violet-400 hover:underline" href="${escapeHtml(c.campaign_url)}" target="_blank" rel="noopener">campaign page</a>` : ''}</p>
-        </div>
-        <div class="flex gap-2">
-          <button onclick="openCampaignEditor('${c.id}')" class="btn-secondary">Edit</button>
-          ${c.status !== 'archived' ? `<button onclick="archiveCampaign('${c.id}')" class="btn-danger">Archive</button>` : ''}
-        </div>
+    <article class="box stack">
+      <div class="between" style="align-items: start">
+        <h3 class="display" style="font-size: 18px">${escapeHtml(c.name)}</h3>
+        <span class="pill ${STATUS_STYLE[c.status]}">${c.status}</span>
       </div>
-      <div class="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
-        ${stat('CPM', c.cpm !== null ? '$' + c.cpm : '—')}
-        ${stat('Deadline', c.submission_deadline_minutes ? c.submission_deadline_minutes + ' min' : '—')}
-        ${stat('Platforms', c.allowed_platforms.join(', ') || 'any')}
-        ${stat('Duration', (c.min_duration || c.max_duration) ? `${c.min_duration || '?'}–${c.max_duration || '?'}s` : 'any')}
-        ${stat('Clips', `${s.clips_approved ?? 0}/${s.clips_generated ?? 0} approved`)}
-        ${stat('Submissions', `${s.submissions_total ?? 0}${c.max_submissions !== null ? ' / ' + c.max_submissions : ''}`)}
+      ${c.campaign_url ? `<p class="small"><a href="${escapeHtml(c.campaign_url)}" target="_blank" rel="noopener">Campaign page</a></p>` : ''}
+      <dl class="facts">
+        ${stat('Pays per 1,000 views', fmtMoney(c.cpm))}
+        ${stat('Submit within', c.submission_deadline_minutes ? c.submission_deadline_minutes + ' min' : '—')}
+        ${stat('Platforms', c.allowed_platforms.map(p => PLATFORM_NAMES[p] || p).join(', ') || 'Any')}
+        ${stat('Length', (c.min_duration || c.max_duration) ? `${c.min_duration || '?'}–${c.max_duration || '?'} s` : 'Any')}
+        ${stat('Clips approved', `${s.clips_approved ?? 0} of ${s.clips_generated ?? 0}`)}
+        ${stat('Submissions', `${s.submissions_total ?? 0}${c.max_submissions !== null ? ' of ' + c.max_submissions : ''}`)}
         ${stat('Approved views', fmtNum(s.views_approved))}
-        ${stat('Confirmed', fmtMoney(s.confirmed_earnings))}
+        ${stat('Earned', fmtMoney(s.confirmed_earnings))}
+      </dl>
+      <div class="row">${c.sources.map(src => `<span class="pill ${PERMISSION_STYLE[src.permission]}" title="${escapeHtml(src.note)}">${src.permission}: ${escapeHtml(src.url.slice(0, 40))}</span>`).join('') || '<span class="warn">No source videos listed</span>'}</div>
+      <div class="row">
+        <button onclick="startJobForCampaign('${c.id}')" class="btn-ok" ${['archived', 'completed'].includes(c.status) ? 'disabled' : ''}>Make shorts</button>
+        <button onclick="showSubmissionsFor('${c.id}')" class="btn-secondary">Submissions</button>
+        <button onclick="openCampaignEditor('${c.id}')" class="btn-secondary">Edit</button>
+        ${c.status !== 'archived' ? `<button onclick="archiveCampaign('${c.id}')" class="btn-danger">Archive</button>` : ''}
       </div>
-      <div class="flex flex-wrap gap-1">${c.sources.map(src => `<span class="pill ${PERMISSION_STYLE[src.permission]}" title="${escapeHtml(src.note)}">${src.permission} · ${escapeHtml(src.url.slice(0, 40))}</span>`).join('') || '<span class="text-[11px] text-amber-300">No source videos listed</span>'}</div>
-      <div class="flex gap-2"><button onclick="startJobForCampaign('${c.id}')" class="btn-secondary" ${['archived', 'completed'].includes(c.status) ? 'disabled' : ''}>Clip for this campaign</button>
-        <button onclick="showSubmissionsFor('${c.id}')" class="btn-secondary">Submissions</button></div>
-    </div>`;
+    </article>`;
   }).join('');
 }
 
 function stat(label, value) {
-  return `<div class="rounded-lg border border-zinc-800 bg-zinc-900/70 px-2.5 py-1.5"><div class="text-[10px] uppercase tracking-wide text-zinc-500">${label}</div><div class="text-zinc-100">${escapeHtml(value)}</div></div>`;
+  return `<div><dt>${label}</dt><dd class="num">${escapeHtml(value)}</dd></div>`;
 }
 
 function startJobForCampaign(id) {
-  showTab('clip');
+  showHome();
   document.getElementById('jobCampaign').value = id;
   onJobCampaignChange();
   document.getElementById('youtubeUrl').focus();
@@ -145,16 +133,16 @@ async function archiveCampaign(id) {
 function field(id, label, value, opts = {}) {
   const type = opts.type || 'text';
   const v = value === null || value === undefined ? '' : value;
-  if (type === 'textarea') return `<div class="${opts.cls || 'col-span-2'}"><label class="lbl">${label}</label><textarea id="${id}" rows="${opts.rows || 2}" class="inp" placeholder="${opts.ph || ''}">${escapeHtml(v)}</textarea></div>`;
-  return `<div class="${opts.cls || ''}"><label class="lbl">${label}</label><input id="${id}" type="${type}" ${opts.step ? `step="${opts.step}"` : ''} min="0" value="${escapeHtml(v)}" class="inp" placeholder="${opts.ph || ''}" /></div>`;
+  if (type === 'textarea') return `<label class="lbl ${opts.cls || 'span-all'}">${label}<textarea id="${id}" rows="${opts.rows || 2}" class="inp" placeholder="${opts.ph || ''}">${escapeHtml(v)}</textarea></label>`;
+  return `<label class="lbl ${opts.cls || ''}">${label}<input id="${id}" type="${type}" ${opts.step ? `step="${opts.step}"` : ''} min="0" value="${escapeHtml(v)}" class="inp" placeholder="${opts.ph || ''}" /></label>`;
 }
 
 function sourceRow(src = { url: '', permission: 'unverified', note: '' }) {
-  return `<div class="source-row grid grid-cols-12 gap-2">
-    <input class="inp col-span-6 src-url" placeholder="https://www.youtube.com/watch?v=..." value="${escapeHtml(src.url)}" />
-    <select class="inp col-span-2 src-perm">${['authorized', 'restricted', 'unverified'].map(p => `<option ${p === src.permission ? 'selected' : ''}>${p}</option>`).join('')}</select>
-    <input class="inp col-span-3 src-note" placeholder="note" value="${escapeHtml(src.note)}" />
-    <button type="button" onclick="this.parentElement.remove()" class="btn-danger col-span-1">✕</button></div>`;
+  return `<div class="source-row">
+    <input class="inp src-url" aria-label="Video link" placeholder="Video link" value="${escapeHtml(src.url)}" />
+    <select class="inp src-perm" aria-label="Permission">${['authorized', 'restricted', 'unverified'].map(p => `<option value="${p}" ${p === src.permission ? 'selected' : ''}>${p}</option>`).join('')}</select>
+    <input class="inp src-note" aria-label="Note" placeholder="Note" value="${escapeHtml(src.note)}" />
+    <button type="button" onclick="this.parentElement.remove()" class="btn-danger">Remove</button></div>`;
 }
 
 function openCampaignEditor(id) {
@@ -162,19 +150,19 @@ function openCampaignEditor(id) {
   const v = k => (c ? c[k] : null);
   const platforms = c ? c.allowed_platforms : ['tiktok', 'instagram', 'youtube'];
   const body = `
-    <div class="grid grid-cols-2 gap-3">
-      ${field('cName', 'Name *', v('name'), { cls: 'col-span-2' })}
-      <div><label class="lbl">Provider</label><select id="cProvider" class="inp"><option value="contentrewards">ContentRewards</option><option value="other">Other</option></select></div>
-      <div><label class="lbl">Status</label><select id="cStatus" class="inp">${['draft', 'active', 'paused', 'completed', 'archived'].map(s => `<option>${s}</option>`).join('')}</select></div>
-      ${field('cUrl', 'Campaign URL', v('campaign_url'), { cls: 'col-span-2', ph: 'https://contentrewards.com/...' })}
-      <div class="col-span-2"><label class="lbl">Approved source videos <span class="text-zinc-500">(only "authorized" counts as approved)</span></label>
-        <div id="sourceRows" class="space-y-2">${(c ? c.sources : []).map(sourceRow).join('')}</div>
-        <button type="button" onclick="document.getElementById('sourceRows').insertAdjacentHTML('beforeend', sourceRow())" class="btn-secondary mt-2">+ Add source</button></div>
-      <div class="col-span-2"><label class="lbl">Allowed platforms</label><div class="flex gap-4 text-xs">
-        ${['tiktok', 'instagram', 'youtube'].map(p => `<label class="flex items-center gap-1.5"><input type="checkbox" class="c-platform accent-violet-500" value="${p}" ${platforms.includes(p) ? 'checked' : ''}/> ${p}</label>`).join('')}</div></div>
+    <div class="fields-2">
+      ${field('cName', 'Name *', v('name'), { cls: 'span-all' })}
+      <label class="lbl">Provider<select id="cProvider" class="inp"><option value="contentrewards">ContentRewards</option><option value="other">Other</option></select></label>
+      <label class="lbl">Status<select id="cStatus" class="inp">${['draft', 'active', 'paused', 'completed', 'archived'].map(s => `<option>${s}</option>`).join('')}</select></label>
+      ${field('cUrl', 'Campaign URL', v('campaign_url'), { cls: 'span-all', ph: 'https://contentrewards.com/...' })}
+      <div class="span-all"><div class="small muted">Approved source videos (only "authorized" counts as approved)</div>
+        <div id="sourceRows" class="stack" style="gap: 6px; margin-top: 5px">${(c ? c.sources : []).map(sourceRow).join('')}</div>
+        <button type="button" onclick="document.getElementById('sourceRows').insertAdjacentHTML('beforeend', sourceRow())" class="btn-secondary" style="margin-top: 8px">Add source</button></div>
+      <div class="span-all"><div class="small muted">Allowed platforms</div><div class="row" style="gap: 18px; margin-top: 5px">
+        ${['tiktok', 'instagram', 'youtube'].map(p => `<label class="check"><input type="checkbox" class="c-platform" value="${p}" ${platforms.includes(p) ? 'checked' : ''}/> ${PLATFORM_NAMES[p]}</label>`).join('')}</div></div>
       ${field('cMin', 'Min duration (s)', v('min_duration'), { type: 'number' })}
       ${field('cMax', 'Max duration (s)', v('max_duration'), { type: 'number' })}
-      ${field('cHashtags', 'Required hashtags', c ? c.required_hashtags.join(' ') : '', { cls: 'col-span-2', ph: '#ad #brand' })}
+      ${field('cHashtags', 'Required hashtags', c ? c.required_hashtags.join(' ') : '', { cls: 'span-all', ph: '#ad #brand' })}
       ${field('cCaption', 'Required caption text', v('required_caption_text'), { type: 'textarea' })}
       ${field('cBranding', 'Required branding / overlays', v('required_branding'), { type: 'textarea' })}
       ${field('cRestrictions', 'Content restrictions', v('content_restrictions'), { type: 'textarea' })}
@@ -184,7 +172,7 @@ function openCampaignEditor(id) {
       ${field('cFee', 'Platform fee (%)', v('fee_percentage'), { type: 'number', step: '0.1' })}
       ${field('cBudget', 'Max budget ($)', v('max_budget'), { type: 'number', step: '0.01' })}
       ${field('cBudgetRemaining', 'Budget remaining ($, as shown on campaign page)', v('budget_remaining'), { type: 'number', step: '0.01' })}
-      <div class="col-span-2 border-t border-zinc-800 pt-3 text-[11px] uppercase tracking-wide text-zinc-500">AI analysis context</div>
+      <h4 class="span-all display" style="font-size: 17px; margin-top: 16px">Help the AI pick clips</h4>
       ${field('cDesc', 'Campaign description', v('description'), { type: 'textarea' })}
       ${field('cNiche', 'Niche', v('niche'))}
       ${field('cAudience', 'Target audience', v('target_audience'))}
@@ -193,7 +181,7 @@ function openCampaignEditor(id) {
       ${field('cNotes', 'Notes', v('notes'), { type: 'textarea', rows: 3 })}
     </div>`;
   openModal(c ? 'Edit campaign' : 'New campaign', body,
-    `<button onclick="closeModal()" class="btn-secondary">Cancel</button><button onclick="saveCampaign(${c ? `'${c.id}'` : 'null'})" class="btn-primary">Save campaign</button>`);
+    `<button onclick="closeModal()" class="btn-secondary">Cancel</button><button onclick="saveCampaign(${c ? `'${c.id}'` : 'null'})" class="btn-primary">Save</button>`);
   document.getElementById('cProvider').value = c ? c.provider : 'contentrewards';
   document.getElementById('cStatus').value = c ? c.status : 'active';
 }
