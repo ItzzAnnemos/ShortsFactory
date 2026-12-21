@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 from app.shorts import captions as cap
-from app.shorts import framing, sound
+from app.shorts import framing, sound, webcam
 from app.shorts.framing import OUT_H, OUT_W, Rect, Shot
 from app.shorts.music import MOODS, music_loop
 from app.shorts.timeline import TimeMap
@@ -22,6 +22,15 @@ MIN_BEAT_SECONDS = 2.4  # at least this long between camera punch-ins
 ZOOM_LEVELS = (1.0, 1.13, 1.04, 1.18)
 CAPTION_Y = {"face": 1330, "split": 960, "wide": 1440}
 HEADLINE_Y = {"face": 330, "split": 165, "wide": 330}  # in a split screen the first face sits higher
+STREAM_TEXT_TOP = {"caption": -20, "headline": 260, "emoji": 310}  # below the webcam; the pictures have empty edges
+
+
+def text_y(shot: Shot, what: str, height: int) -> float:
+    """Centre of a "caption", "headline" or "emoji" picture of the given height."""
+    if shot.kind == "stream" and shot.layout:
+        # Hung just under the webcam by their top edge, so a second line grows away from the faces.
+        return webcam.cam_height(shot.layout) + STREAM_TEXT_TOP[what] + height / 2
+    return HEADLINE_Y[shot.kind] if what == "headline" else CAPTION_Y[shot.kind] - (205 if what == "emoji" else 0)
 
 
 def probe(source: Path) -> Tuple[int, int, float]:
@@ -71,6 +80,11 @@ def _cut_out(frame: np.ndarray, rect: Rect, size: Tuple[int, int]) -> np.ndarray
     return cv2.warpAffine(frame, m, size, flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
 
 
+def _zoomed(rect: Rect, zoom: float) -> Rect:
+    x, y, w, h = rect
+    return x + w * (1 - 1 / zoom) / 2, y + h * (1 - 1 / zoom) / 2, w / zoom, h / zoom
+
+
 def compose_background(frame: np.ndarray, shot: Shot, t: float, zoom: float, kind: str) -> np.ndarray:
     src_h, src_w = frame.shape[:2]
     if kind == "face":
@@ -81,6 +95,12 @@ def compose_background(frame: np.ndarray, shot: Shot, t: float, zoom: float, kin
         cells = [_cut_out(frame, framing.crop_rect(f, OUT_W / half, src_w, src_h, 1 + (zoom - 1) / 3, shot.panel_height), (OUT_W, half)) for f in faces]
         out = np.vstack(cells)
         out[half - 4:half + 4] = 255
+        return out
+    if kind == "stream" and shot.layout:
+        top = webcam.cam_height(shot.layout)
+        cam, game = (_zoomed(rect, 1 + (zoom - 1) / 3) for rect in webcam.panels(shot.layout, src_w, src_h))
+        out = np.vstack([_cut_out(frame, cam, (OUT_W, top)), _cut_out(frame, game, (OUT_W, OUT_H - top))])
+        out[top - 4:top + 4] = 255
         return out
     small = cv2.GaussianBlur(_cut_out(frame, ((src_w - src_h * 9 / 16) / 2, 0, src_h * 9 / 16, src_h), (OUT_W // 8, OUT_H // 8)), (0, 0), 7)
     out = (cv2.resize(small, (OUT_W, OUT_H), interpolation=cv2.INTER_LINEAR) * 0.55).astype(np.uint8)
@@ -104,6 +124,7 @@ def render_short(
     music: bool = True,
     edit: Optional[Dict[str, Any]] = None,
     music_folder: Optional[Path] = None,
+    webcam_layout: bool = True,
 ) -> Dict[str, Any]:
     """Render source[start:end] as an edited vertical short. Returns facts about the result."""
     edit = edit or {}
@@ -123,7 +144,7 @@ def render_short(
     ]
     words = cap.apply_fixes(words, edit.get("fixes") or [])
 
-    shots = framing.analyze(source, start, duration, fps)
+    shots = framing.analyze(source, start, duration, fps, webcam_layout)
     if framing_mode == "blur":
         shots = [Shot(s.start, s.end) for s in shots]
     beats = zoom_beats(words, timeline.cuts, [timeline.to_out(s.start) for s in shots[1:]], total)
@@ -186,7 +207,7 @@ def render_short(
             for at, picture in emojis:
                 if at <= t < at + EMOJI_SECONDS:
                     age, left = t - at, at + EMOJI_SECONDS - t
-                    cap.blend(canvas, picture, OUT_W / 2, CAPTION_Y[shot.kind] - 205 - 14 * np.sin(age * 5),
+                    cap.blend(canvas, picture, OUT_W / 2, text_y(shot, "emoji", picture.shape[0]) - 14 * np.sin(age * 5),
                               cap.pop(age, 0.22, 0.3), min(1.0, left / 0.15))
             while card_no < len(cards) and t >= cards[card_no].end:
                 card_no += 1
@@ -195,10 +216,10 @@ def render_short(
                 key = (card_no, card.active(t))
                 if key not in drawn:
                     drawn = {key: cap.draw_card([w.text for w in card.words], key[1], emphasis)}
-                cap.blend(canvas, drawn[key], OUT_W / 2, CAPTION_Y[shot.kind], cap.pop(t - card.start))
+                cap.blend(canvas, drawn[key], OUT_W / 2, text_y(shot, "caption", drawn[key].shape[0]), cap.pop(t - card.start))
             if headline is not None and t < HEADLINE_SECONDS:
                 left = HEADLINE_SECONDS - t
-                cap.blend(canvas, headline, OUT_W / 2, HEADLINE_Y[shot.kind], cap.pop(t, 0.25, 0.85), min(1.0, left / 0.2))
+                cap.blend(canvas, headline, OUT_W / 2, text_y(shot, "headline", headline.shape[0]), cap.pop(t, 0.25, 0.85), min(1.0, left / 0.2))
             if n == min(int(total * fps) - 1, int(fps)):
                 cv2.imwrite(str(thumbnail), canvas, [cv2.IMWRITE_JPEG_QUALITY, 88])
             encoder.stdin.write(canvas.data)

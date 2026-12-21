@@ -4,13 +4,14 @@ from __future__ import annotations
 import uuid
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app import job_store
 from app.errors import ConfirmationRequiredError, ConflictError, ValidationError
 from app.services.campaign_service import CampaignService, campaign_snapshot, check_source, effective_job_options
 from app.timeutil import now_iso
 from app.validation import validate_source_video_url
+from app.video_types import TYPES
 
 
 class CreateJobRequest(BaseModel):
@@ -23,7 +24,15 @@ class CreateJobRequest(BaseModel):
     music: bool = Field(default=True)
     topic_focus: str = Field(default="", max_length=500)
     campaign_id: Optional[str] = None
+    video_type: Optional[str] = Field(default=None, description="Key of a type in app/video_types")
     acknowledge_source_warning: bool = False
+
+    @field_validator("video_type")
+    @classmethod
+    def _known_type(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and value not in {t.key for t in TYPES}:
+            raise ValueError("Unknown kind of video.")
+        return value
 
     @model_validator(mode="after")
     def _range(self) -> "CreateJobRequest":

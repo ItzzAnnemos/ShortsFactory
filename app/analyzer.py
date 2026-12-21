@@ -17,6 +17,7 @@ from app.gemini_analyzer import (
     analyze_youtube_url,
 )
 from app.video_processor import SubtitleCue, format_transcript_for_llm
+from app.video_types import ORDINARY, VideoType
 
 HOOK_WORDS = {
     "why", "how", "what", "secret", "truth", "mistake", "never", "always",
@@ -27,9 +28,10 @@ HOOK_WORDS = {
 
 
 def _json_schema_instructions(
-    num_clips: int, min_duration: int, max_duration: int, topic_focus: str, campaign_context: str = ""
+    num_clips: int, min_duration: int, max_duration: int, topic_focus: str, campaign_context: str = "",
+    kind: VideoType = ORDINARY,
 ) -> str:
-    base = _build_prompt(num_clips, min_duration, max_duration, topic_focus, campaign_context)
+    base = _build_prompt(num_clips, min_duration, max_duration, topic_focus, campaign_context, kind=kind)
     return (
         f"{base}\n"
         "Return ONLY valid JSON matching this exact structure:\n"
@@ -60,13 +62,14 @@ def _analyze_with_groq(
     topic_focus: str,
     video_duration: float,
     campaign_context: str = "",
+    kind: VideoType = ORDINARY,
 ) -> Tuple[AnalysisResult, str]:
     if not cfg.groq_api_key.strip():
         raise ValueError("Groq API key is required. Get a free key at console.groq.com.")
     if not transcript.strip():
         raise ValueError("This video has no subtitles/transcript for Groq to analyze. Use 'Smart Heatmap + Transcript' mode instead.")
 
-    prompt = _json_schema_instructions(num_clips, min_duration, max_duration, topic_focus, campaign_context)
+    prompt = _json_schema_instructions(num_clips, min_duration, max_duration, topic_focus, campaign_context, kind)
     resp = httpx.post(
         "https://api.groq.com/openai/v1/chat/completions",
         headers={
@@ -100,11 +103,12 @@ def _analyze_with_ollama(
     topic_focus: str,
     video_duration: float,
     campaign_context: str = "",
+    kind: VideoType = ORDINARY,
 ) -> Tuple[AnalysisResult, str]:
     if not transcript.strip():
         raise ValueError("This video has no subtitles/transcript for Ollama to analyze.")
 
-    prompt = _json_schema_instructions(num_clips, min_duration, max_duration, topic_focus, campaign_context)
+    prompt = _json_schema_instructions(num_clips, min_duration, max_duration, topic_focus, campaign_context, kind)
     base_url = (cfg.ollama_url or "http://localhost:11434").rstrip("/")
     resp = httpx.post(
         f"{base_url}/api/chat",
@@ -376,6 +380,7 @@ def analyze_video(
     max_duration: int = 60,
     topic_focus: str = "",
     campaign_context: str = "",
+    kind: VideoType = ORDINARY,
 ) -> Tuple[AnalysisResult, str]:
     """Dispatch clip analysis to the configured provider (heuristic, groq, ollama, or gemini)."""
     transcript = format_transcript_for_llm(cues) if cues else ""
@@ -394,6 +399,7 @@ def analyze_video(
             video_duration=video_duration,
             campaign_context=campaign_context,
             heatmap=heatmap,
+            kind=kind,
         )
 
     if provider == "groq":
@@ -406,6 +412,7 @@ def analyze_video(
             topic_focus=topic_focus,
             video_duration=video_duration,
             campaign_context=campaign_context,
+            kind=kind,
         )
 
     if provider == "ollama":
@@ -418,6 +425,7 @@ def analyze_video(
             topic_focus=topic_focus,
             video_duration=video_duration,
             campaign_context=campaign_context,
+            kind=kind,
         )
 
     return _analyze_heuristic(

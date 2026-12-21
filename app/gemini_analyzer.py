@@ -11,6 +11,8 @@ from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
 
+from app.video_types import ORDINARY, VideoType
+
 
 class ScoreBreakdown(BaseModel):
     hook_strength: int = Field(ge=0, le=100, description="How strong the first 3 seconds are at stopping the scroll.")
@@ -25,9 +27,9 @@ class ScoreBreakdown(BaseModel):
 
 class ViralClip(BaseModel):
     title: str = Field(description="Short, punchy title for the clip (max 60 chars).")
-    hook: str = Field(description="The opening hook line or visual moment in the first 3 seconds.")
-    start_seconds: float = Field(ge=0, description="Exact start timestamp in seconds.")
-    end_seconds: float = Field(ge=0, description="Exact end timestamp in seconds.")
+    hook: str = Field(description="The first words spoken in the clip, quoted exactly (or the visual moment if nobody speaks).")
+    start_seconds: float = Field(ge=0, description="Start as the total number of seconds from the beginning: 7:09 is 429, never 709.")
+    end_seconds: float = Field(ge=0, description="End as the total number of seconds from the beginning: 12:30 is 750, never 1230.")
     virality_score: int = Field(ge=0, le=100, description="Overall virality score from 0 to 100.")
     scores: ScoreBreakdown
     reasoning: str = Field(description="Concise explanation of why this moment works as a viral short.")
@@ -79,6 +81,7 @@ def _build_prompt(
     topic_focus: str = "",
     campaign_context: str = "",
     heatmap: Optional[List[Dict[str, float]]] = None,
+    kind: VideoType = ORDINARY,
 ) -> str:
     focus_line = f"\nAdditional user focus/niche instruction: {topic_focus}" if topic_focus.strip() else ""
     campaign_block = ""
@@ -90,6 +93,7 @@ def _build_prompt(
             "requirements/restrictions) from 0 to 100. A clip can be viral but unsuitable for this campaign; "
             "score it honestly. Never pick a moment that violates the content restrictions."
         )
+    type_rules = "".join(f"\n{n}. {rule.format(num_clips=num_clips)}" for n, rule in enumerate(kind.find_rules, 11))
     return f"""You are an expert short-form video editor and viral content strategist (like OpusClip).
 Analyze this video and identify the top {num_clips} most viral, self-contained moments suitable for YouTube Shorts, TikTok, and Instagram Reels.
 
@@ -97,12 +101,13 @@ Rules:
 1. Each clip MUST be between {min_duration} and {max_duration} seconds long (end_seconds - start_seconds).
 2. Each clip MUST start at a natural sentence/thought boundary with a strong hook and end at a complete, satisfying thought or punchline (never cut off mid-sentence).
 3. Do NOT overlap clips significantly; pick distinct high-impact moments across the video.
-4. Provide accurate timestamps in seconds (`start_seconds` and `end_seconds`).
+4. Provide accurate timestamps as total seconds (`start_seconds` and `end_seconds`): minutes x 60 + seconds, so 7:09 is 429 and not 709. `hook` must quote the words spoken at `start_seconds` exactly.
 5. Score each clip honestly from 0 to 100 on `virality_score` and the 4 sub-scores (`hook_strength`, `flow`, `value`, `shareability`). Not every clip should be 95+ — differentiate the best clip from runner-ups.
 6. Write a scroll-stopping `social_caption` with 3-5 relevant hashtags for each clip.
 7. Score `opening_impact` (first 1-3 seconds) and `context_completeness` (100 = understandable without the rest of the video). Avoid clips that begin mid-sentence, open with an unexplained reference ("he", "that", "so"), or end before the conclusion.
 8. In `reasoning`, explain concretely why this moment was selected.
-9. All timestamps MUST lie within the video's actual duration.{focus_line}{campaign_block}{_replay_block(heatmap)}
+9. All timestamps MUST lie within the video's actual duration.
+10. No swear words in `title` or `social_caption`, not even with asterisks.{type_rules}{focus_line}{campaign_block}{_replay_block(heatmap)}
 """
 
 
@@ -207,6 +212,7 @@ def analyze_youtube_url(
     transcript_fallback: Optional[str] = None,
     video_duration: Optional[float] = None,
     heatmap: Optional[List[Dict[str, float]]] = None,
+    kind: VideoType = ORDINARY,
 ) -> tuple[AnalysisResult, str]:
     """Analyze a YouTube video with Gemini and return ranked viral clip candidates.
 
@@ -218,7 +224,7 @@ def analyze_youtube_url(
         raise ValueError("Google Gemini API key is required.")
 
     client = make_client(api_key)
-    prompt = _build_prompt(num_clips, min_duration, max_duration, topic_focus, campaign_context, heatmap)
+    prompt = _build_prompt(num_clips, min_duration, max_duration, topic_focus, campaign_context, heatmap, kind)
 
     config = types.GenerateContentConfig(
         response_mime_type="application/json",

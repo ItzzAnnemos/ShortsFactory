@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from app.services import story_editor as se
 from app.video_processor import SubtitleCue
+from app.video_types import STREAM
 
 CUES = [SubtitleCue(i * 5.0, i * 5.0 + 5, f"Sentence number {i} is here.") for i in range(40)]
 LINES = se.sentences(CUES)
@@ -80,3 +81,9 @@ def test_prompt_shows_replays_and_silent_action():
     p = se.build_prompt("Race", [clip(50, 66)], se.sentences(cues), 20, 60, heatmap=heat)
     assert "replayed 100%" in p and "12 s without talking" in p
     assert "replayed" not in se.build_prompt("Race", [clip(50, 66)], se.sentences(cues), 20, 60).split("### Candidate 0")[1]
+
+
+def test_story_check_is_told_what_the_first_pass_saw():
+    dog = {"title": "Lone dog", "start_seconds": 0.0, "end_seconds": 5.0, "reasoning": "They spot a black dog\nin an empty factory."}
+    prompt = se.build_prompt("Stream", [dog], se.sentences([SubtitleCue(0.0, 5.0, "What is that?")]), 5, 60, kind=STREAM)
+    assert "They spot a black dog in an empty factory." in prompt

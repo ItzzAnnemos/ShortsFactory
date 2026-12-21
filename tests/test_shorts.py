@@ -41,6 +41,17 @@ def test_fillers_and_stutters_are_not_shown_but_real_repeats_are():
     assert " ".join(w.text for c in cards for w in c.words) == "I think no no no"
 
 
+def test_restarted_phrases_are_shown_once():
+    def shown(text):
+        return " ".join(w.text for c in captions.make_cards(words(text)) for w in c.words)
+
+    assert shown("Is that a Is that a Is that a rest stop?") == "Is that a rest stop?"
+    assert shown("I mean, if I'm if I'm driving on that road") == "I mean, if I'm driving on that road"
+    assert shown("I I would I would fear for my life") == "I would fear for my life"
+    assert shown("no way no way no way!") == "no way no way no way!"  # excitement, not a stumble
+    assert shown("Let's go! Let's go!") == "Let's go! Let's go!"
+
+
 def test_spoken_word_is_tracked():
     card = captions.make_cards(words("let them go"))[0]
     assert [card.active(t) for t in (0.0, 0.35, 0.7)] == [0, 1, 2]
@@ -54,6 +65,13 @@ def test_highlight_moves_with_the_active_word():
         return xs.mean()
 
     assert yellow_center(a) < a.shape[1] / 2 < yellow_center(b)
+
+
+def test_headline_does_not_leave_one_word_on_its_own_line():
+    def boxes(img):  # white boxes, one per line: count the runs of rows that contain them
+        return round((img[..., 3].max(axis=1) > 0.9).sum() / 90)
+
+    assert boxes(captions.draw_headline("Convinced the game is rigged against them")) == 2
 
 
 def test_long_words_fit_the_screen():
@@ -228,3 +246,12 @@ def test_silent_video_still_renders(tmp_path):
 def test_caption_fixes_replace_misheard_words():
     fixed = captions.apply_fixes(words("a 7 foot 400B powerliffter."), [{"heard": "400b", "correct": "400-lb"}, {"heard": "powerliffter", "correct": "powerlifter"}])
     assert " ".join(w.text for w in fixed) == "a 7 foot 400-lb powerlifter."
+
+
+def test_combined_emoji_are_drawn_whole_or_not_at_all(monkeypatch):
+    """Flags and skin tones are several characters; without text shaping they fall apart into letters and blocks."""
+    monkeypatch.setattr(captions, "SHAPING", False)
+    for combined in ("🇨🇦", "👍🏽", "👨‍👩‍👧"):
+        with pytest.raises(ValueError):
+            captions.draw_emoji(combined)
+    assert captions.draw_emoji("❤️").shape == captions.draw_emoji("🐕").shape

@@ -110,6 +110,7 @@ document.addEventListener('keydown', e => {
 /* ---------- init ---------- */
 async function init() {
   document.querySelectorAll('.tab-btn').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
+  loadVideoTypes().catch(err => toast(err.message, 'error'));
   document.querySelectorAll('#clipFilter .filter-btn').forEach(b => b.addEventListener('click', () => setClipFilter(b.dataset.filter)));
   setClipFilter('all', false);
   showTab((location.hash || '#clip').slice(1) || 'clip');
@@ -193,10 +194,18 @@ async function getSourceInfo(url) {
   return sourceInfoCache[url];
 }
 
+async function loadVideoTypes() {
+  const types = await api('/api/video-types');
+  document.getElementById('videoTypes').insertAdjacentHTML('beforeend', types.map(t => `
+    <label class="kind"><input type="radio" name="videoType" value="${escapeHtml(t.key)}" required />
+      <span class="strong">${escapeHtml(t.label)}</span><span class="muted small">${escapeHtml(t.hint)}</span></label>`).join(''));
+}
+
 async function submitJob(e, acknowledge = false, acknowledgeLong = false) {
   if (e) e.preventDefault();
   const url = document.getElementById('youtubeUrl').value.trim();
-  if (!url) return;
+  const kind = document.querySelector('input[name="videoType"]:checked');
+  if (!url || !kind) return;
 
   if (!acknowledgeLong) {
     const btn = document.getElementById('submitBtn');
@@ -225,6 +234,7 @@ async function submitJob(e, acknowledge = false, acknowledgeLong = false) {
       method: 'POST',
       body: {
         youtube_url: url,
+        video_type: kind.value,
         num_clips: Number(document.getElementById('numClips').value),
         min_duration: minDur,
         max_duration: maxDur,
@@ -238,6 +248,7 @@ async function submitJob(e, acknowledge = false, acknowledgeLong = false) {
     });
     currentJobId = data.job_id;
     document.getElementById('youtubeUrl').value = '';
+    kind.checked = false;  // the next video may be of another kind
     openJobView('Making shorts');
     window.scrollTo(0, 0);
     startPolling();

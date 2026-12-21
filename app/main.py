@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -63,7 +64,10 @@ def _secret_hint(value: str) -> str:
 
 @app.get("/", response_class=HTMLResponse)
 def index() -> HTMLResponse:
-    return HTMLResponse(content=(STATIC_DIR / "index.html").read_text(encoding="utf-8"))
+    page = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    # Browsers keep saved copies of scripts and styles; a new address after each change makes them load the new file.
+    page = re.sub(r'"/static/([^"?]+)"', lambda m: f'"/static/{m[1]}?v={(STATIC_DIR / m[1]).stat().st_mtime_ns}"', page)
+    return HTMLResponse(content=page, headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/api/health")

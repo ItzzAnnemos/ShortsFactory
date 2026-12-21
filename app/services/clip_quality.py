@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections import Counter
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.video_processor import SubtitleCue, ends_sentence, timed_words
@@ -32,6 +33,49 @@ _STOPWORDS = {
 
 def _words(text: str) -> List[str]:
     return re.findall(r"[a-z0-9']+", (text or "").lower())
+
+
+def _clock_reading(value: float) -> Optional[float]:
+    """Seconds meant by a time written as one number: 709.5 for 7:09.5, or 11730 for 1:17:30."""
+    hours, minutes, seconds = int(value) // 10000, int(value) // 100 % 100, value % 100
+    return hours * 3600 + minutes * 60 + seconds if value >= 100 and minutes < 60 and seconds < 60 else None
+
+
+def align_to_speech(clips: Sequence[Dict[str, Any]], cues: Sequence[SubtitleCue]) -> None:
+    """Correct clips whose quoted opening line is said somewhere else in the video.
+
+    AI models that watch a video sometimes give a wrong time, most often 7:09 written as 709 seconds. A clip only
+    moves when its hook is clearly missing where the clip is and clearly present at the new place.
+    """
+    spoken = [(w.start, key) for w in timed_words(cues) for key in _words(w.text)]
+    counts = Counter(key for _, key in spoken)
+
+    def match(hook: Sequence[str], start: float, end: float) -> float:
+        """Share of the hook that is said in this range; rare words count most."""
+        said = {key for at, key in spoken if start <= at <= end}
+        weights = {key: math.log(1 + len(spoken) / (1 + counts[key])) for key in hook}
+        return sum(v for key, v in weights.items() if key in said) / sum(weights.values())
+
+    for clip in clips:
+        hook = sorted(set(_words(clip.get("hook", ""))))
+        try:
+            start, end = float(clip["start_seconds"]), float(clip["end_seconds"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if len(hook) < 3 or not spoken or not (math.isfinite(start) and math.isfinite(end)) or end <= start:
+            continue
+        options = []
+        clock_start, clock_end = _clock_reading(start), _clock_reading(end)
+        if clock_start is not None:
+            if clock_end is None or clock_end <= clock_start:
+                clock_end = clock_start + end - start
+            options.append((match(hook, clock_start - 10, clock_end), clock_start, clock_end))
+        rarest = min((key for key in hook if counts[key]), key=lambda key: counts[key], default=None)
+        for at in [t for t, key in spoken if key == rarest][:20]:
+            options.append((match(hook, at - 8, at + 8) - 0.05, max(0.0, at - 4), max(0.0, at - 4) + end - start))
+        best = max(options, default=None)
+        if best and best[0] >= 0.55 and match(hook, start - 10, end) <= best[0] - 0.35:
+            clip["start_seconds"], clip["end_seconds"] = round(best[1], 2), round(best[2], 2)
 
 
 def validate_timestamps(
@@ -271,6 +315,8 @@ def refine_clips(
 
     ``edited`` clips had their first and last words chosen deliberately, so their edges stay put.
     """
+    if not edited:
+        align_to_speech(clips, cues)
     kept, dropped = validate_timestamps(clips, video_duration)
     words = timed_words(cues)
     for clip in kept if not edited else []:

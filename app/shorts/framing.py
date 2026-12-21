@@ -3,6 +3,7 @@
 The clip is divided into camera shots. Each shot is framed as one of:
 - "face":  a 9:16 crop that follows the speaker, or a person whose face is not visible (running, turned away)
 - "split": two stacked crops when two people are too far apart for one crop
+- "stream": the webcam above the game, for streams (see webcam.py)
 - "wide":  the whole picture over a blurred background (nobody on screen)
 """
 from __future__ import annotations
@@ -15,6 +16,8 @@ from typing import List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
+
+from app.shorts import webcam
 
 MODEL_PATH = Path(__file__).resolve().parent.parent / "assets" / "models" / "face_detection_yunet_2023mar.onnx"
 PERSON_MODEL_PATH = MODEL_PATH.with_name("person_detection_nanodet_2022nov.onnx")
@@ -35,6 +38,7 @@ class Shot:
     times: List[float] = field(default_factory=list)
     tracks: List[List[Face]] = field(default_factory=list)  # one smoothed track per person shown
     panel_height: float = 1.0  # split screen: part of the picture height each half shows
+    layout: Optional[webcam.Layout] = None  # stream: where the webcam and the game are
 
     def faces_at(self, t: float) -> List[Face]:
         out = []
@@ -85,8 +89,10 @@ class PersonDetector:
         return people
 
 
-def analyze(source: Path, start: float, duration: float, fps: float) -> List[Shot]:
+def analyze(source: Path, start: float, duration: float, fps: float, webcam_layout: bool = True) -> List[Shot]:
     """Find camera shots and faces in a source range."""
+    layout = webcam.look(source, start, duration, MODEL_PATH) if webcam_layout else None
+    webcam_seen: List[Tuple[float, bool]] = []
     w, h = ANALYSIS_SIZE
     proc = subprocess.Popen(
         ["ffmpeg", "-v", "error", "-ss", f"{start:.3f}", "-t", f"{duration:.3f}", "-i", str(source),
@@ -117,15 +123,24 @@ def analyze(source: Path, start: float, duration: float, fps: float) -> List[Sho
                 ((f[0] + f[2] / 2) / w, (f[1] + f[3] / 2) / h, f[2] / w, f[3] / h) for f in found[:, :4].tolist()
             ]
             samples.append((n / fps, faces))
+            if layout:
+                webcam_seen.append((n / fps, webcam.visible(frame, layout)))
             if not faces:
                 bodies.append((n / fps, people.find(frame)))
         n += 1
     proc.wait()
     ends = cuts[1:] + [max(duration, n / fps)]
-    return [
-        plan_shot(a, b, [s for s in samples if a <= s[0] < b], bodies=[s for s in bodies if a <= s[0] < b])
-        for a, b in zip(cuts, ends)
-    ]
+    shots: List[Shot] = []
+    for a, b in zip(cuts, ends):
+        seen = [v for t, v in webcam_seen if a <= t < b]
+        if seen and sum(seen) >= 0.5 * len(seen):
+            if shots and shots[-1].kind == "stream":  # the game changed scene, the layout did not
+                shots[-1].end = b
+            else:
+                shots.append(Shot(a, b, "stream", layout=layout))
+        else:
+            shots.append(plan_shot(a, b, [s for s in samples if a <= s[0] < b], bodies=[s for s in bodies if a <= s[0] < b]))
+    return shots
 
 
 def plan_shot(start: float, end: float, samples: Sequence[Tuple[float, List[Face]]], crop_w: float = 0.316,

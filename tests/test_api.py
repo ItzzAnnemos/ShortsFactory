@@ -131,3 +131,22 @@ def test_submission_and_analytics_endpoints(client):
     assert client.post("/api/analytics/records", json={"submission_id": sid, "views_total": -5}).status_code == 422
     assert client.get("/api/tasks").json()["tasks"][0]["deadline_state"] == "awaiting_publication_time"
     assert "unread" in client.get("/api/notifications").json()
+
+
+def test_changed_scripts_and_styles_get_a_new_address(client, monkeypatch, tmp_path):
+    """Browsers keep a saved copy per address, so an updated page would otherwise run with old scripts."""
+    import os
+    import re
+    import shutil
+
+    from app import main
+
+    static = tmp_path / "static"
+    shutil.copytree(main.STATIC_DIR, static)
+    monkeypatch.setattr(main, "STATIC_DIR", static)
+    links = lambda: re.findall(r'(?:src|href)="(/static/[^"]+)"', client.get("/").text)  # noqa: E731
+    before = links()
+    assert len(before) == 7 and all("?v=" in link and client.get(link).status_code == 200 for link in before)
+    assert links() == before
+    os.utime(static / "js" / "app.js", (2_000_000_000, 2_000_000_000))
+    assert [a.split("?")[0] for a, b in zip(before, links()) if a != b] == ["/static/js/app.js"]

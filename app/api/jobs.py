@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from fastapi import APIRouter, BackgroundTasks
 from fastapi.responses import FileResponse
@@ -15,6 +15,7 @@ from app.services.pipeline import run_pipeline
 from app.services.source_info import describe_source
 from app.validation import redact_with_config, validate_source_video_url
 from app.video_processor import check_dependencies
+from app.video_types import TYPES
 
 router = APIRouter(prefix="/api", tags=["jobs"])
 _CLIP_FILE_RE = re.compile(r"^clip_\d{1,3}\.(mp4|jpg)$")
@@ -42,6 +43,11 @@ def source_info(url: str) -> Dict[str, Any]:
         return describe_source(url)
     except Exception as exc:  # noqa: BLE001
         raise ValidationError(f"Could not read video information: {redact_with_config(exc)}")
+
+
+@router.get("/video-types")
+def list_video_types() -> List[Dict[str, str]]:
+    return [{"key": t.key, "label": t.label, "hint": t.hint} for t in TYPES]
 
 
 @router.get("/jobs")

@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from app import config, job_store
+from app import config, job_store, video_types
 from app.analyzer import analyze_video
 from app.config import load_config
 from app.gemini_analyzer import MAX_VIDEO_SECONDS, GeminiUnavailable, plain_reason
@@ -86,6 +86,7 @@ def render_job_clip(job_id: str, clip: Dict[str, Any], source_mp4: Path, cues: L
     out_dir = config.CLIPS_DIR / job_id
     out_dir.mkdir(parents=True, exist_ok=True)
     name = f"clip_{clip['index'] + 1}"
+    chosen = (job_store.load_job(job_id).get("options") or {}).get("video_type")
     render_short(
         source_mp4, clip["start_seconds"], clip["end_seconds"], out_dir / f"{name}.mp4", out_dir / f"{name}.jpg", cues,
         framing_mode=clip.get("framing") or "crop",
@@ -93,6 +94,8 @@ def render_job_clip(job_id: str, clip: Dict[str, Any], source_mp4: Path, cues: L
         music=bool(clip.get("music", True)),
         edit=clip.get("edit"),
         music_folder=config.DATA_DIR / "music",
+        # Jobs from before types existed may be streams, so there the webcam is still searched for.
+        webcam_layout=video_types.get(chosen).webcam_layout if chosen else True,
     )
 
 
@@ -164,6 +167,7 @@ def run_pipeline(job_id: str) -> None:
         job = job_store.load_job(job_id)
         if not job.get("analysis_result"):
             _set(job_id, step=f"Analyzing video ({cfg.ai_provider}) for viral moments...", progress=48)
+            kind = video_types.get(opts.get("video_type"))
             request = dict(
                 youtube_url=meta.get("webpage_url") or url,
                 video_title=meta["title"],
@@ -176,6 +180,7 @@ def run_pipeline(job_id: str) -> None:
                 max_duration=opts["max_duration"],
                 topic_focus=opts.get("topic_focus", ""),
                 campaign_context=analysis_context(campaign),
+                kind=kind,
             )
             notice = None
             try:
@@ -194,7 +199,8 @@ def run_pipeline(job_id: str) -> None:
                 _set(job_id, step="Checking each story and choosing the strongest opening...", progress=52)
                 try:
                     ranked, rejected = edit_stories(cfg.gemini_api_key, cfg.gemini_model, meta["title"], ranked, cues,
-                                                    campaign_context=analysis_context(campaign), heatmap=meta.get("heatmap"), **limits)
+                                                    campaign_context=analysis_context(campaign), heatmap=meta.get("heatmap"),
+                                                    kind=kind, **limits)
                     for clip in ranked:
                         clip["quality_flags"] = []
                         clip["scores"].pop("context_completeness", None)  # measured again on the new edges
@@ -202,6 +208,8 @@ def run_pipeline(job_id: str) -> None:
                     dropped += rejected + duplicates
                 except Exception as exc:  # noqa: BLE001 — the clips are still usable without this pass
                     notice = f"The story check was skipped, so these clips are less polished. ({redact_with_config(plain_reason(exc))})"
+                    for clip in ranked:
+                        clip.setdefault("edit", {"hook_text": clip["title"][:70]})  # an opening headline all the same
             ranked = ranked[: opts["num_clips"]]
             if not ranked:
                 raise RuntimeError("Analysis produced no valid clips. " + "; ".join(dropped[:5]))

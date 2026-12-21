@@ -16,6 +16,7 @@ from app.services.clip_quality import sentence_ends
 from app.shorts.captions import norm
 from app.shorts.music import MOODS
 from app.video_processor import SubtitleCue, timed_words
+from app.video_types import ORDINARY, VideoType
 
 CONTEXT_SECONDS = 30.0  # transcript shown before and after each candidate
 SILENT_ACTION_SECONDS = 4.0  # a gap in the talking worth mentioning to the story check
@@ -67,7 +68,8 @@ def sentences(cues: Sequence[SubtitleCue]) -> List[SubtitleCue]:
 
 
 def build_prompt(title: str, clips: Sequence[Dict[str, Any]], lines: Sequence[SubtitleCue], min_duration: float,
-                 max_duration: float, campaign_context: str = "", heatmap: Optional[Sequence[Dict[str, float]]] = None) -> str:
+                 max_duration: float, campaign_context: str = "", heatmap: Optional[Sequence[Dict[str, float]]] = None,
+                 kind: VideoType = ORDINARY) -> str:
     blocks = []
     for i, clip in enumerate(clips):
         a, b = clip["start_seconds"], clip["end_seconds"]
@@ -82,8 +84,11 @@ def build_prompt(title: str, clips: Sequence[Dict[str, Any]], lines: Sequence[Su
             shown.append(f"{n}{'*' if s.end > a + 0.2 and s.start < b - 0.2 else ' '} [{s.start:.1f}s] {s.text}")
         replays = max((float(p["value"]) for p in heatmap or [] if 0 < p["start_time"] < b and p["end_time"] > a), default=0.0)
         popular = f" (viewers replayed {replays * 100:.0f}%)" if replays else ""
-        blocks.append(f"### Candidate {i}: {clip.get('title', '')}{popular}\n" + "\n".join(shown))
+        seen = " ".join(str(clip.get("reasoning") or "").split()) if kind.describe_picture else ""
+        on_screen = f"What someone who watched it says: {seen}\n" if seen else ""
+        blocks.append(f"### Candidate {i}: {clip.get('title', '')}{popular}\n{on_screen}" + "\n".join(shown))
     campaign = f"\nThese clips are for a paid campaign. Reject any clip that does not fit this brief:\n{campaign_context}\n" if campaign_context.strip() else ""
+    type_rules = "".join(f"\n   {rule}" for rule in kind.story_rules)
     return f"""You edit short vertical videos that strangers watch to the end. The source is "{title}".
 Below are candidate clips as numbered sentences. A * marks the sentences currently in the clip; the others are there so you can move its start or end.
 {campaign}
@@ -94,8 +99,9 @@ For every candidate:
 3. The clip must last {min_duration:.0f}-{max_duration:.0f} seconds. Shorter is better when the story is complete.
 4. Score `keep_watching` and `story` strictly. Most podcast moments deserve 40-70. Above 85 means you would bet money on it.
 5. Set `post` to false if it needs outside context, has no payoff, rambles, the speaker stumbles over the key line, or is only interesting to existing fans. Rejecting most candidates is fine.
-   You only see the words, not the picture. Few words or "without talking" can mean that something is happening on screen (a race, a stunt, a reaction). "Viewers replayed" compares with the most replayed moment of the video (100%). Keep a highly replayed action moment even when the words alone look thin, include the action and its result, and never call it silent or empty.
+   You only see the words, not the picture. Few words or "without talking" can mean that something is happening on screen (a race, a stunt, a reaction). "Viewers replayed" compares with the most replayed moment of the video (100%). Keep a highly replayed action moment even when the words alone look thin, include the action and its result, and never call it silent or empty.{type_rules}
 6. `hook_text`: make the viewer need the answer. It must ADD something to the first spoken line, never repeat or paraphrase it, because both are seen together. Name the stakes, the surprise or the question the clip answers. Good: "Why your brain won't let them go", "The mistake that keeps people stuck". Weak: "You cannot change another person" (just repeats the speaker), "The giant among us" (vague). Be specific and true to what is said. Do not invent facts or quotes, put words in anyone's mouth, or use hype such as "you won't believe". No emoji, no hashtags.
+   No swear words in `hook_text`, `title` or `social_caption`, not even with asterisks: platforms show such posts to fewer people.
 7. `title` and `social_caption` must describe what really happens in the clip.
 8. `emphasis` and emoji `word` must be single words spoken in the chosen sentences. Use an emoji only where it adds something; none is fine for serious topics.
 9. `fixes`: the transcript is automatic. List only words that are clearly misheard or misspelled (names, units, numbers), one word each. Never change the meaning or the grammar.
@@ -107,9 +113,12 @@ Return one entry per candidate, with `id` set to the candidate number.
 """
 
 
+RETRY_DELAYS = (3, 8, 15, 30, 60, 90)  # this check makes the biggest difference, so it is worth waiting for
+
+
 def request_plan(api_key: str, model: str, prompt: str) -> EditPlan:
     config = types.GenerateContentConfig(response_mime_type="application/json", response_schema=EditPlan, temperature=0.3)
-    response = gemini_analyzer._generate_with_retry(gemini_analyzer.make_client(api_key), model, prompt, config)
+    response = gemini_analyzer._generate_with_retry(gemini_analyzer.make_client(api_key), model, prompt, config, delays=RETRY_DELAYS)
     data = gemini_analyzer._extract_json(response.text or "")
     good: List[EditedClip] = []
     for item in (data.get("clips") if isinstance(data, dict) else data) or []:
@@ -184,7 +193,8 @@ def _percent(value: int) -> int:
 
 def edit_stories(api_key: str, model: str, title: str, clips: List[Dict[str, Any]], cues: Sequence[SubtitleCue], min_duration: float,
                  max_duration: float, campaign_context: str = "",
-                 heatmap: Optional[Sequence[Dict[str, float]]] = None) -> Tuple[List[Dict[str, Any]], List[str]]:
+                 heatmap: Optional[Sequence[Dict[str, float]]] = None,
+                 kind: VideoType = ORDINARY) -> Tuple[List[Dict[str, Any]], List[str]]:
     lines = sentences(cues)
-    plan = request_plan(api_key, model, build_prompt(title, clips, lines, min_duration, max_duration, campaign_context, heatmap))
+    plan = request_plan(api_key, model, build_prompt(title, clips, lines, min_duration, max_duration, campaign_context, heatmap, kind))
     return apply_plan(clips, plan, lines, min_duration, max_duration)

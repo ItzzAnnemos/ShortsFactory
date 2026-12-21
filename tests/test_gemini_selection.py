@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from app import config, gemini_analyzer as ga, job_store
-from app.services import clip_quality, pipeline
+from app.services import clip_quality, pipeline, story_editor
 from app.video_processor import SubtitleCue
 
 GOOD = ('{"video_summary": "s", "clips": [{"title": "T", "hook": "h", "start_seconds": 10, "end_seconds": 40, "virality_score": 80, '
@@ -265,3 +265,22 @@ def test_job_says_when_gemini_could_only_read_the_transcript(gemini, job):
     gemini.video_error = BUSY
     pipeline.run_pipeline(job)
     assert "could not watch" in job_store.load_job(job)["analysis_notice"]
+
+
+def test_clips_keep_a_headline_when_the_story_check_is_skipped(gemini, job, monkeypatch):
+    def busy(*a, **k):
+        raise BUSY
+
+    monkeypatch.setattr(pipeline, "edit_stories", busy)
+    pipeline.run_pipeline(job)
+    j = job_store.load_job(job)
+    assert "story check was skipped" in j["analysis_notice"]
+    assert [c["edit"]["hook_text"] for c in j["clips"]] == [c["title"] for c in j["clips"]] == ["T"]
+
+
+def test_story_check_outlasts_a_few_minutes_of_overload(no_wait, monkeypatch):
+    client = FakeClient({m: BUSY for m in ("gemini-3.8-flash", *ga.BACKUP_MODELS)})
+    monkeypatch.setattr(ga, "make_client", lambda key: client)
+    with pytest.raises(RuntimeError, match="503"):
+        story_editor.request_plan("key", "gemini-3.8-flash", "x")
+    assert 150 <= sum(no_wait) <= 300

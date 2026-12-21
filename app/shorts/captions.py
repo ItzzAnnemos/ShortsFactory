@@ -9,7 +9,7 @@ from typing import Dict, List, Sequence, Set, Tuple
 
 import cv2
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import features, Image, ImageDraw, ImageFilter, ImageFont
 
 from app.video_processor import SubtitleCue, ends_sentence
 
@@ -20,6 +20,11 @@ WHITE, YELLOW, GREEN = (255, 255, 255, 255), (255, 222, 0, 255), (57, 255, 110, 
 _FILLERS = {"um", "uh", "uhm", "erm", "hmm", "mhm"}
 # Words people stutter on ("I I I think"); repeats of other words ("no no no") are usually meant.
 _STUTTERS = {"i", "a", "the", "to", "and", "it", "it's", "is", "that", "but", "so", "we", "you", "of", "in", "if", "or", "there", "i'm"}
+
+# A phrase that stops on one of these was broken off, so saying it again is a restart and not excitement.
+_UNFINISHED = _STUTTERS | {"i've", "i'll", "he's", "she's", "they're", "we're", "you're", "that's", "are", "was", "were", "he", "she",
+                           "they", "an", "my", "your", "this", "for", "at", "on", "with", "like", "what", "can", "do", "don't", "have", "be",
+                           "would", "could", "should", "will", "gonna"}
 
 
 @dataclass
@@ -58,6 +63,14 @@ def make_cards(words: Sequence[SubtitleCue]) -> List[Card]:
         if key in _FILLERS or (clean and key in _STUTTERS and key == norm(clean[-1].text)):
             continue
         clean.append(w)
+        for n in (4, 3, 2):  # "is that a is that a rest stop": keep the last attempt
+            first, second = clean[-2 * n:-n], clean[-n:]
+            if (
+                len(first) == n and [norm(x.text) for x in first] == [norm(x.text) for x in second]
+                and norm(second[-1].text) in _UNFINISHED and not any(ends_sentence(x.text) for x in first)
+            ):
+                del clean[-2 * n:-n]
+                break
     groups: List[List[SubtitleCue]] = []
     for w in clean:
         last = groups[-1][-1] if groups else None
@@ -139,7 +152,8 @@ def draw_headline(text: str, size: int = 70, max_width: int = 900) -> np.ndarray
             lines.append(w)
         else:
             lines[-1] = trial
-    if len(lines) > 3 and size > 48:
+    leftover = len(lines) > 1 and len(lines[-1].split()) == 1  # one word alone on the last line looks like a mistake
+    if (len(lines) > 3 and size > 48) or (leftover and size > 56):
         return draw_headline(text, size - 8, max_width)
     line_h = int(size * 1.42)
     img = Image.new("RGBA", (max_width + 80, line_h * len(lines) + 60), (0, 0, 0, 0))
@@ -153,7 +167,12 @@ def draw_headline(text: str, size: int = 70, max_width: int = 900) -> np.ndarray
     return to_array(img)
 
 
+SHAPING = features.check("raqm")  # joins the parts of flags, skin tones and families into one picture
+
+
 def draw_emoji(emoji: str, size: int = 190) -> np.ndarray:
+    if not SHAPING and len(emoji.replace("\ufe0f", "")) > 1:
+        raise ValueError("This emoji consists of parts that cannot be joined here.")
     font = ImageFont.truetype(str(FONT_DIR / "NotoColorEmoji.ttf"), 109)  # the only size this bitmap font has
     img = Image.new("RGBA", (180, 180), (0, 0, 0, 0))
     ImageDraw.Draw(img).text((90, 90), emoji, font=font, embedded_color=True, anchor="mm")
