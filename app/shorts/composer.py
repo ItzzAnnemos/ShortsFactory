@@ -106,6 +106,8 @@ def compose_background(frame: np.ndarray, shot: Shot, t: float, zoom: float, kin
     out = (cv2.resize(small, (OUT_W, OUT_H), interpolation=cv2.INTER_LINEAR) * 0.55).astype(np.uint8)
     scale = min(OUT_W / src_w * 1.18, OUT_H * 0.7 / src_h)  # slightly wider than the screen: a bigger picture
     h, vis = int(src_h * scale), OUT_W / scale
+    if vis > src_w:  # an upright video already has the right shape
+        return _cut_out(frame, framing.crop_rect((0.5, 0.4, 0.0, 0.0), OUT_W / OUT_H, src_w, src_h, zoom), (OUT_W, OUT_H))
     top = (OUT_H - h) // 2 - 60
     out[top:top + h] = _cut_out(frame, ((src_w - vis) / 2, 0, vis, src_h), (OUT_W, h))
     return out
@@ -144,7 +146,8 @@ def render_short(
     ]
     words = cap.apply_fixes(words, edit.get("fixes") or [])
 
-    shots = framing.analyze(source, start, duration, fps, webcam_layout)
+    upright = src_w < src_h * 0.75
+    shots = [Shot(0.0, duration)] if upright else framing.analyze(source, start, duration, fps, webcam_layout)
     if framing_mode == "blur":
         shots = [Shot(s.start, s.end) for s in shots]
     beats = zoom_beats(words, timeline.cuts, [timeline.to_out(s.start) for s in shots[1:]], total)

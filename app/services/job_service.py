@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app import job_store
 from app.errors import ConfirmationRequiredError, ConflictError, ValidationError
+from app.services import uploads
 from app.services.campaign_service import CampaignService, campaign_snapshot, check_source, effective_job_options
 from app.timeutil import now_iso
 from app.validation import validate_source_video_url
@@ -42,7 +43,13 @@ class CreateJobRequest(BaseModel):
 
 
 def build_job(req: CreateJobRequest) -> Dict[str, Any]:
-    url = validate_source_video_url(req.youtube_url)
+    url, meta = req.youtube_url, None
+    if uploads.is_upload(url):
+        file = uploads.info(url)
+        meta = {"video_id": url[len(uploads.PREFIX):], "title": file["title"], "duration": file["duration"], "uploader": "", "thumbnail": "",
+                "webpage_url": "", "heatmap": [], "tags": [], "estimated_download_bytes": None}
+    else:
+        url = validate_source_video_url(url)
     campaign = None
     if req.campaign_id:
         campaign = CampaignService().get(req.campaign_id)
@@ -66,11 +73,11 @@ def build_job(req: CreateJobRequest) -> Dict[str, Any]:
         "campaign_id": campaign["id"] if campaign else None,
         "campaign_snapshot": campaign_snapshot(campaign) if campaign else None,
         "source_check": {**source, "acknowledged": bool(req.acknowledge_source_warning) and not source["approved"]},
-        "video_meta": None,
+        "video_meta": meta,
         "video_summary": "",
         "analysis_method": "",
         "clips": [],
-        "completed_steps": [],
+        "completed_steps": ["metadata"] if meta else [],
         "error": None,
     }
 

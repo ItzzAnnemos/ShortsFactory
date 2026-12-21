@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import httpx
@@ -381,6 +382,7 @@ def analyze_video(
     topic_focus: str = "",
     campaign_context: str = "",
     kind: VideoType = ORDINARY,
+    video_file: Optional[Path] = None,
 ) -> Tuple[AnalysisResult, str]:
     """Dispatch clip analysis to the configured provider (heuristic, groq, ollama, or gemini)."""
     transcript = format_transcript_for_llm(cues) if cues else ""
@@ -400,6 +402,7 @@ def analyze_video(
             campaign_context=campaign_context,
             heatmap=heatmap,
             kind=kind,
+            video_file=video_file,
         )
 
     if provider == "groq":

@@ -31,6 +31,10 @@
             <input id="youtubeUrl" type="url" required oninput="checkJobSource()" placeholder="youtube.com/watch?v=" autocomplete="off" />
             <button id="submitBtn" type="submit" class="display">Make shorts</button>
           </div>
+          <div>
+            <input id="videoFile" type="file" accept="video/*,.mkv" class="hidden" onchange="pickFile(this.files[0])" />
+            <button id="fileToggle" type="button" class="linkish" onclick="toggleFile()">Or choose a video file</button>
+          </div>
           <fieldset id="videoTypes" class="kinds"><legend class="muted">What kind of video is it?</legend></fieldset>
           <p id="formError" class="note note-bad hidden" role="alert"></p>
           <div id="sourceWarning" class="note hidden"></div>

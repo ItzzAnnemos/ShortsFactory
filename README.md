@@ -7,6 +7,7 @@ Paste a link → watch the finished shorts → Post            (+ optional campa
 ```
 
 - **Finding clips**: Gemini (recommended), Groq, Ollama, or built-in rules that need no key. With Gemini, a second pass reads every candidate line by line, picks the strongest opening and the natural ending, and drops clips people would not finish. A batch can therefore contain fewer clips than you asked for.
+- **Video files**: choose a file instead of pasting a link. It is kept in `data/uploads/` (never deleted automatically), and what is said is transcribed on this computer. With Gemini, a small copy is uploaded to Google for the analysis and removed again afterwards.
 - **Kinds of video** (`app/video_types/`): you choose podcast, regular video or stream for each link. Each kind is one small file with its own AI instructions and settings; everything else is shared. To add a kind, write a file like `stream.py` and list it in `TYPES`; the page shows it automatically.
 - **Editing** (`app/shorts/`): follows the speaker's face (or the whole person when the face is not visible, as in sports), splits the screen when two people are far apart, puts the webcam above the game (streams only), cuts long pauses, punches in on new sentences, highlights each word as it is spoken, and adds an opening headline, a few emoji and quiet music.
 - **Campaigns**: requirements (durations, platforms, hashtags, caption text, branding, restrictions, deadline, CPM, budget, fee) and a list of source videos with a permission (`authorized` / `restricted` / `unverified`).

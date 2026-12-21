@@ -3,8 +3,11 @@ from __future__ import annotations
 import itertools
 import json
 import re
+import subprocess
 import time
-from typing import Any, Dict, List, Optional, Sequence
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Optional, Sequence
 
 import httpx
 from google import genai
@@ -140,6 +143,7 @@ def _is_transient_error(exc: Exception) -> bool:
 # free allowance; gemini-3.7-flash is left out because it shares the one of gemini-3.8-flash.
 BACKUP_MODELS = ("gemini-3.6-flash", "gemini-3.5-flash")
 REQUEST_TIMEOUT_SECONDS = 240  # normal answers take 10-170 s; without a limit an unanswered request hangs the job
+UPLOAD_READY_SECONDS = 300  # how long Google may take to prepare an uploaded video
 TOTAL_WAIT_SECONDS = 480  # no new attempt after this
 
 
@@ -200,6 +204,40 @@ def _generate_with_retry(
     raise busy  # type: ignore[misc]
 
 
+def small_copy(source: Path) -> Path:
+    """A light version for Gemini, which looks at about one picture per second."""
+    copy = source.with_suffix(".small.mp4")
+    subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-i", str(source), "-map", "0:v:0", "-map", "0:a:0?",
+         "-vf", "fps=5,scale='if(gt(iw,ih),-2,min(iw,480))':'if(gt(iw,ih),min(ih,480),-2)'",
+         "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "1", "-b:a", "64k", str(copy)],
+        check=True, capture_output=True)
+    return copy
+
+
+@contextmanager
+def _shared_with_gemini(client: genai.Client, source: Path) -> Iterator[types.Part]:
+    """Upload a small copy of a video file for as long as it is needed."""
+    copy, remote = source.with_suffix(".small.mp4"), None
+    try:
+        small_copy(source)
+        remote = client.files.upload(file=str(copy), config=types.UploadFileConfig(mime_type="video/mp4"))
+        started = time.monotonic()
+        while remote.state.name == "PROCESSING" and time.monotonic() - started < UPLOAD_READY_SECONDS:
+            time.sleep(3)
+            remote = client.files.get(name=remote.name)
+        if remote.state.name != "ACTIVE":
+            raise RuntimeError("Google could not read the uploaded video.")
+        yield types.Part.from_uri(file_uri=remote.uri, mime_type="video/mp4")
+    finally:
+        copy.unlink(missing_ok=True)
+        if remote is not None:
+            try:
+                client.files.delete(name=remote.name)
+            except Exception:  # noqa: BLE001 — Google removes it by itself after two days
+                pass
+
+
 def analyze_youtube_url(
     api_key: str,
     youtube_url: str,
@@ -213,8 +251,9 @@ def analyze_youtube_url(
     video_duration: Optional[float] = None,
     heatmap: Optional[List[Dict[str, float]]] = None,
     kind: VideoType = ORDINARY,
+    video_file: Optional[Path] = None,
 ) -> tuple[AnalysisResult, str]:
-    """Analyze a YouTube video with Gemini and return ranked viral clip candidates.
+    """Analyze a YouTube video, or a file on this computer, with Gemini and return ranked viral clip candidates.
 
     Tries direct YouTube URL multimodal understanding first (free tier supports up to 8h/day
     of public YouTube videos). Falls back to timestamped transcript analysis if provided.
@@ -239,19 +278,16 @@ def analyze_youtube_url(
     try:
         if has_transcript and (video_duration or 0) > MAX_VIDEO_SECONDS:
             raise ValueError("The video is too long for Gemini to watch directly.")
-        response = _generate_with_retry(
-            client,
-            model,
-            [
-                types.Part.from_uri(file_uri=youtube_url, mime_type="video/*"),
-                prompt,
-            ],
-            config,
-            # With a transcript to fall back on, one quick retry is enough.
-            **({"delays": (3,)} if has_transcript else {}),
-        )
+        # With a transcript to fall back on, one quick retry is enough.
+        patience = {"delays": (3,)} if has_transcript else {}
+        if video_file:
+            with _shared_with_gemini(client, video_file) as video:
+                response = _generate_with_retry(client, model, [video, prompt], config, **patience)
+        else:
+            video = types.Part.from_uri(file_uri=youtube_url, mime_type="video/*")
+            response = _generate_with_retry(client, model, [video, prompt], config, **patience)
         parsed = _parse_response(response.text)
-        return _normalize_clips(parsed, video_duration), "gemini_youtube_multimodal"
+        return _normalize_clips(parsed, video_duration), "gemini_video_file" if video_file else "gemini_youtube_multimodal"
     except Exception as exc:
         last_error = exc
 

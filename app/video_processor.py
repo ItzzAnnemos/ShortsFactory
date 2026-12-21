@@ -246,29 +246,38 @@ def download_video_and_subs(
     return mp4_path, vtt_path
 
 
-def transcribe_with_whisper(mp4_path: Path, video_id: str, model_size: str = "base") -> List[SubtitleCue]:
+def transcribe_with_whisper(mp4_path: Path, video_id: str, model_size: str = "base",
+                            on_progress: Optional[Callable[[float], None]] = None) -> List[SubtitleCue]:
     """Transcribe local MP4 audio using faster-whisper (cached to disk) when YouTube VTT is unavailable."""
     cache_path = DOWNLOADS_DIR / f"{video_id}.whisper.json"
     if cache_path.exists():
         try:
             items = json.loads(cache_path.read_text(encoding="utf-8"))
-            return [SubtitleCue(start=x["start"], end=x["end"], text=x["text"]) for x in items]
+            return [SubtitleCue(x["start"], x["end"], x["text"], [(at, w) for at, w in x["words"]]) for x in items]
         except Exception:
             pass
+
+    streams = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(mp4_path)],
+                             capture_output=True, text=True).stdout.split()
+    if streams and "audio" not in streams:
+        return []
 
     from faster_whisper import WhisperModel
 
     model = WhisperModel(model_size, device="cpu", compute_type="int8")
-    segments, _ = model.transcribe(str(mp4_path), vad_filter=True, beam_size=1)
+    segments, about = model.transcribe(str(mp4_path), vad_filter=True, beam_size=1, word_timestamps=True)
     cues: List[SubtitleCue] = []
     for seg in segments:
         txt = re.sub(r"\s+", " ", seg.text).strip()
         if txt and seg.end > seg.start + 0.05:
-            cues.append(SubtitleCue(start=round(float(seg.start), 2), end=round(float(seg.end), 2), text=txt))
+            cues.append(SubtitleCue(start=round(float(seg.start), 2), end=round(float(seg.end), 2), text=txt,
+                                    words=[(round(float(w.start), 2), w.word.strip()) for w in seg.words or [] if w.word.strip()]))
+        if on_progress and about.duration:
+            on_progress(min(1.0, seg.end / about.duration))
 
     if cues:
         cache_path.write_text(
-            json.dumps([{"start": c.start, "end": c.end, "text": c.text} for c in cues]),
+            json.dumps([{"start": c.start, "end": c.end, "text": c.text, "words": c.words} for c in cues]),
             encoding="utf-8",
         )
     return cues

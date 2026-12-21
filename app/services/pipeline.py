@@ -19,7 +19,7 @@ from app.analyzer import analyze_video
 from app.config import load_config
 from app.gemini_analyzer import MAX_VIDEO_SECONDS, GeminiUnavailable, plain_reason
 from app.job_store import ClipStatus
-from app.services import clip_quality
+from app.services import clip_quality, uploads
 from app.services.campaign_service import CampaignService, analysis_context
 from app.services.caption_service import build_platform_captions
 from app.services.compliance import evaluate_compliance
@@ -74,11 +74,20 @@ def download_progress_reporter(job_id: str, clock: Callable[[], float] = time.mo
 def load_source(job: Dict[str, Any]) -> Tuple[Path, List[SubtitleCue]]:
     """Return the cached source video and transcript cues (re-downloading only if missing)."""
     meta = job["video_meta"]
-    source_mp4, vtt_path = download_video_and_subs(job["youtube_url"], meta["video_id"])
-    cues = parse_vtt_to_cues(vtt_path)
+    if uploads.is_upload(job["youtube_url"]):
+        source_mp4, cues = uploads.prepare(job["youtube_url"]), []
+    else:
+        source_mp4, vtt_path = download_video_and_subs(job["youtube_url"], meta["video_id"])
+        cues = parse_vtt_to_cues(vtt_path)
     if not cues:
         cues = transcribe_with_whisper(source_mp4, meta["video_id"])
     return source_mp4, cues
+
+
+def discard_source(url: str, source_mp4: Path) -> None:
+    """Free the space if the user chose so. Their own files stay: those cannot be downloaded again."""
+    if load_config().delete_source_after_render == "true" and not uploads.is_upload(url):
+        source_mp4.unlink(missing_ok=True)
 
 
 def render_job_clip(job_id: str, clip: Dict[str, Any], source_mp4: Path, cues: List[SubtitleCue]) -> None:
@@ -152,15 +161,20 @@ def run_pipeline(job_id: str) -> None:
         meta = job["video_meta"]
 
         # 2. Download (cached on disk) + transcript
-        size = f", ~{human_bytes(meta['estimated_download_bytes'])}" if meta.get("estimated_download_bytes") else ""
-        _set(job_id, status="running", progress=DOWNLOAD_PROGRESS_START, error=None,
-             step=f"Preparing download: {meta['title']} ({human_duration(meta.get('duration'))}{size})")
-        source_mp4, vtt_path = download_video_and_subs(url, meta["video_id"], on_progress=download_progress_reporter(job_id))
-        _set(job_id, step="Source video ready.", progress=35)
-        cues = parse_vtt_to_cues(vtt_path)
+        if uploads.is_upload(url):
+            _set(job_id, status="running", step="Preparing your video file...", progress=DOWNLOAD_PROGRESS_START, error=None)
+            source_mp4, cues = uploads.prepare(url), []
+        else:
+            size = f", ~{human_bytes(meta['estimated_download_bytes'])}" if meta.get("estimated_download_bytes") else ""
+            _set(job_id, status="running", progress=DOWNLOAD_PROGRESS_START, error=None,
+                 step=f"Preparing download: {meta['title']} ({human_duration(meta.get('duration'))}{size})")
+            source_mp4, vtt_path = download_video_and_subs(url, meta["video_id"], on_progress=download_progress_reporter(job_id))
+            _set(job_id, step="Source video ready.", progress=35)
+            cues = parse_vtt_to_cues(vtt_path)
         if not cues:
-            _set(job_id, step="Captions unavailable — transcribing audio locally with Whisper...", progress=36)
-            cues = transcribe_with_whisper(source_mp4, meta["video_id"])
+            _set(job_id, step="Writing down what is said...", progress=36)
+            cues = transcribe_with_whisper(source_mp4, meta["video_id"], on_progress=lambda part: _set(
+                job_id, step=f"Writing down what is said: {part * 100:.0f}%...", progress=36 + int(part * 11)))
         _mark_step(job_id, "download")
 
         # 3. Analysis (reused on retry)
@@ -181,6 +195,7 @@ def run_pipeline(job_id: str) -> None:
                 topic_focus=opts.get("topic_focus", ""),
                 campaign_context=analysis_context(campaign),
                 kind=kind,
+                video_file=source_mp4 if uploads.is_upload(url) else None,
             )
             notice = None
             try:
@@ -235,8 +250,7 @@ def run_pipeline(job_id: str) -> None:
                 finished += 1
                 _set(job_id, step=f"Edited {finished} of {total} shorts...", progress=55 + int(finished / total * 40))
 
-        if cfg.delete_source_after_render == "true" and source_mp4.exists():
-            source_mp4.unlink(missing_ok=True)
+        discard_source(url, source_mp4)
 
         job = job_store.load_job(job_id)
         _set(job_id, status="completed", progress=100,

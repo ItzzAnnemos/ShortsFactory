@@ -3,13 +3,14 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List
 
-from fastapi import APIRouter, BackgroundTasks
+from fastapi import APIRouter, BackgroundTasks, Request
 from fastapi.responses import FileResponse
 
 from app import config, job_store
 from app.config import load_config
 from app.errors import NotFoundError, ValidationError
 from app.services import clip_review_service as review
+from app.services import uploads
 from app.services.job_service import CreateJobRequest, build_job, job_summaries, prepare_retry
 from app.services.pipeline import run_pipeline
 from app.services.source_info import describe_source
@@ -43,6 +44,15 @@ def source_info(url: str) -> Dict[str, Any]:
         return describe_source(url)
     except Exception as exc:  # noqa: BLE001
         raise ValidationError(f"Could not read video information: {redact_with_config(exc)}")
+
+
+@router.post("/uploads")
+async def upload_video(request: Request, name: str) -> Dict[str, Any]:
+    """Receive a video file as the plain request body, so that hours of video never have to fit in memory."""
+    # Browsers do not let other websites send this content type here.
+    if request.headers.get("content-type") != "application/octet-stream":
+        raise ValidationError("Send the file as application/octet-stream.")
+    return await uploads.save(name, int(request.headers.get("content-length") or 0), request.stream())
 
 
 @router.get("/video-types")

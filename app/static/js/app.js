@@ -201,13 +201,63 @@ async function loadVideoTypes() {
       <span class="strong">${escapeHtml(t.label)}</span><span class="muted small">${escapeHtml(t.hint)}</span></label>`).join(''));
 }
 
+/* A video file from this computer, instead of a link */
+let chosenFile = null;  // { file, url }: url is set once the file has been copied into the app
+
+function toggleFile() {
+  if (chosenFile) pickFile(null);
+  else document.getElementById('videoFile').click();
+}
+
+function pickFile(file) {
+  chosenFile = file ? { file, url: null } : null;
+  const field = document.getElementById('youtubeUrl');
+  field.type = file ? 'text' : 'url';
+  field.readOnly = !!file;
+  field.value = file ? file.name : '';
+  document.getElementById('videoFile').value = '';
+  document.getElementById('fileToggle').textContent = file ? 'Use a link instead' : 'Or choose a video file';
+  checkJobSource();
+}
+
+function uploadFile(file, onProgress) {  // fetch cannot report upload progress
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open('POST', `/api/uploads?name=${encodeURIComponent(file.name)}`);
+    request.setRequestHeader('Content-Type', 'application/octet-stream');
+    request.responseType = 'json';
+    request.upload.onprogress = e => { if (e.lengthComputable) onProgress(Math.floor(e.loaded / e.total * 100)); };
+    request.onload = () => request.status < 300 ? resolve(request.response.url)
+      : reject(new Error((request.response && request.response.detail) || 'The video file could not be added.'));
+    request.onerror = () => reject(new Error('The video file could not be added. Is the app still running?'));
+    request.send(file);
+  });
+}
+
 async function submitJob(e, acknowledge = false, acknowledgeLong = false) {
   if (e) e.preventDefault();
-  const url = document.getElementById('youtubeUrl').value.trim();
+  let url = document.getElementById('youtubeUrl').value.trim();
   const kind = document.querySelector('input[name="videoType"]:checked');
   if (!url || !kind) return;
 
-  if (!acknowledgeLong) {
+  if (chosenFile) {
+    const picked = chosenFile, btn = document.getElementById('submitBtn'), toggle = document.getElementById('fileToggle');
+    if (!picked.url) {
+      btn.disabled = toggle.disabled = true;
+      document.getElementById('formError').classList.add('hidden');
+      try {
+        picked.url = await uploadFile(picked.file, done => { btn.textContent = `Adding ${done}%`; });
+      } catch (err) {
+        document.getElementById('formError').textContent = err.message;
+        document.getElementById('formError').classList.remove('hidden');
+        return;
+      } finally {
+        btn.disabled = toggle.disabled = false;
+        btn.textContent = 'Make shorts';
+      }
+    }
+    url = picked.url;
+  } else if (!acknowledgeLong) {
     const btn = document.getElementById('submitBtn');
     btn.disabled = true;
     const label = btn.textContent;
@@ -247,7 +297,7 @@ async function submitJob(e, acknowledge = false, acknowledgeLong = false) {
       },
     });
     currentJobId = data.job_id;
-    document.getElementById('youtubeUrl').value = '';
+    pickFile(null);
     kind.checked = false;  // the next video may be of another kind
     openJobView('Making shorts');
     window.scrollTo(0, 0);

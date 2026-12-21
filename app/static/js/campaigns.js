@@ -43,6 +43,7 @@ function onJobCampaignChange() {
 function jsArg(value) { return encodeURIComponent(value).replace(/'/g, '%27'); }
 
 function useSource(encoded) {
+  pickFile(null);
   document.getElementById('youtubeUrl').value = decodeURIComponent(encoded);
   checkJobSource();
 }

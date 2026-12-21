@@ -5,7 +5,7 @@ from typing import Any, Dict, Optional
 
 from pydantic import BaseModel, Field
 
-from app import config, job_store
+from app import job_store
 from app.errors import ConfirmationRequiredError, ConflictError, ValidationError
 from app.job_store import ClipStatus
 from app.services import clip_quality
@@ -159,7 +159,7 @@ def request_rerender(job_id: str, clip_index: int, req: RerenderRequest) -> Dict
 
 
 def perform_rerender(job_id: str, clip_index: int) -> None:
-    from app.services.pipeline import load_source, render_job_clip
+    from app.services.pipeline import discard_source, load_source, render_job_clip
 
     try:
         job = job_store.load_job(job_id)
@@ -178,8 +178,7 @@ def perform_rerender(job_id: str, clip_index: int) -> None:
             c["video_url"], c["thumbnail_url"] = f"{base_video}?v={version}", f"{base_thumb}?v={version}"
             _reevaluate(j, c, campaign)
         job_store.update_job(job_id, _done)
-        if config.load_config().delete_source_after_render == "true" and source_mp4.exists():
-            source_mp4.unlink(missing_ok=True)
+        discard_source(job["youtube_url"], source_mp4)
     except Exception as exc:  # noqa: BLE001
         msg = redact_with_config(exc)
 
