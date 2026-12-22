@@ -140,7 +140,7 @@ async function refreshBadges() {
 }
 
 /* ---------- job history ---------- */
-const JOB_STATUS = { queued: 'Waiting', running: 'Working', failed: 'Failed' };
+const JOB_STATUS = { queued: 'Waiting', running: 'Working', failed: 'Failed', paused: 'Your choice' };
 
 async function loadJobHistory() {
   const { jobs = [] } = await api('/api/jobs');
@@ -176,7 +176,7 @@ function openJobView(title) {
   showJobView(true);
   document.getElementById('videoTitle').textContent = title;
   for (const id of ['videoSummary', 'analysisNotice', 'progressError']) document.getElementById(id).textContent = '';
-  for (const id of ['analysisNotice', 'jobCampaignBadge', 'jobSourceBadge', 'progressBox', 'progressError', 'retryBtn', 'resultsSection', 'skippedBox']) {
+  for (const id of ['analysisNotice', 'jobCampaignBadge', 'jobSourceBadge', 'progressBox', 'progressError', 'pausedNote', 'retryBtn', 'builtInBtn', 'askGemini', 'resultsSection', 'skippedBox']) {
     document.getElementById(id).classList.add('hidden');
   }
 }
@@ -319,12 +319,11 @@ async function submitJob(e, acknowledge = false, acknowledgeLong = false) {
   }
 }
 
-async function retryJob() {
+async function retryJob(builtInRules = false) {
   if (!currentJobId) return;
   try {
-    await api(`/api/jobs/${currentJobId}/retry`, { method: 'POST' });
-    document.getElementById('retryBtn').classList.add('hidden');
-    document.getElementById('progressError').classList.add('hidden');
+    await api(`/api/jobs/${currentJobId}/retry?built_in_rules=${builtInRules}`, { method: 'POST' });
+    openJobView('Making shorts');
     startPolling();
     await pollJob();
   } catch (err) { toast(err.message, 'error'); }
@@ -345,7 +344,16 @@ async function pollJob() {
   document.getElementById('progressPct').textContent = `${job.progress || 0}%`;
   document.getElementById('progressBar').style.width = `${job.progress || 0}%`;
 
-  if (job.status === 'failed') {
+  document.getElementById('retryBtn').textContent = job.status === 'paused' ? 'Try Gemini again' : 'Try again';
+
+  if (job.status === 'paused') {
+    clearInterval(pollTimer);
+    document.getElementById('submitBtn').disabled = false;
+    document.getElementById('pausedNote').textContent = 'Gemini did not answer, so no clips have been chosen yet. The video and its transcript are saved. '
+      + `Wait a while and try Gemini again, or let the built-in rules choose now; their clips are usually weaker. (${job.error})`;
+    for (const id of ['pausedNote', 'retryBtn', 'builtInBtn']) document.getElementById(id).classList.remove('hidden');
+    await loadJobHistory();
+  } else if (job.status === 'failed') {
     clearInterval(pollTimer);
     document.getElementById('submitBtn').disabled = false;
     document.getElementById('progressError').textContent = job.error || 'Unknown error';

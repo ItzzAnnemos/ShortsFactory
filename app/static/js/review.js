@@ -62,6 +62,9 @@ function renderResults(job) {
   const notice = document.getElementById('analysisNotice');
   notice.classList.toggle('hidden', !job.analysis_notice);
   notice.textContent = job.analysis_notice || '';
+  // Clips that are approved or posted are never replaced.
+  const replaceable = job.clips.every(c => ['generated', 'in_review', 'rejected'].includes(c.status) && !c.published_posts.length);
+  document.getElementById('askGemini').classList.toggle('hidden', !(job.status === 'completed' && job.use_built_in_rules && replaceable));
   const skipped = job.analysis_warnings || [];
   document.getElementById('skippedBox').classList.toggle('hidden', !skipped.length);
   document.getElementById('skippedTitle').textContent = `${skipped.length} weaker moment${skipped.length === 1 ? ' was' : 's were'} left out`;

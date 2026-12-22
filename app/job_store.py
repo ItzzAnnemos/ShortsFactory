@@ -14,6 +14,7 @@ import json
 import os
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, TypeVar
 
@@ -86,6 +87,14 @@ def normalize_clip(clip: Dict[str, Any]) -> Dict[str, Any]:
     clip.setdefault("published_posts", [])
     clip.setdefault("review_history", [])
     return clip
+
+
+def mark_clip_rendered(clip: Dict[str, Any]) -> None:
+    clip["render_status"] = "ready"
+    clip["render_error"] = None
+    version = time.time_ns() // 1_000_000  # a new address, so the browser does not keep playing an older video
+    for key in ("video_url", "thumbnail_url"):
+        clip[key] = f"{clip[key].split('?')[0]}?v={version}"
 
 
 def normalize_job(job: Dict[str, Any]) -> Dict[str, Any]:

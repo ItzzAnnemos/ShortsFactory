@@ -6,7 +6,9 @@ import httpx
 import pytest
 
 from app import config, gemini_analyzer as ga, job_store
+from app.errors import ConflictError
 from app.services import clip_quality, pipeline, story_editor
+from app.services.job_service import prepare_retry
 from app.video_processor import SubtitleCue
 
 GOOD = ('{"video_summary": "s", "clips": [{"title": "T", "hook": "h", "start_seconds": 10, "end_seconds": 40, "virality_score": 80, '
@@ -119,13 +121,82 @@ def job(monkeypatch, tmp_path):
     return "gemjob"
 
 
-def test_job_uses_rules_and_says_so_when_gemini_is_down(gemini, job):
-    gemini.video_error = gemini.transcript_error = RuntimeError("503 UNAVAILABLE")
+def gemini_is_busy(gemini, busy=True):
+    gemini.video_error = gemini.transcript_error = RuntimeError("503 UNAVAILABLE") if busy else None
+
+
+def job_with_stand_in_clips(gemini, job):
+    gemini_is_busy(gemini)
+    pipeline.run_pipeline(job)
+    prepare_retry(job, built_in_rules=True)
+    pipeline.run_pipeline(job)
+    return job_store.load_job(job)
+
+
+def test_job_waits_for_a_choice_when_gemini_is_down(gemini, job):
+    gemini_is_busy(gemini)
     pipeline.run_pipeline(job)
     j = job_store.load_job(job)
-    assert j["status"] == "completed", j.get("error")
-    assert j["analysis_method"] == "local_heatmap_transcript"
-    assert "Gemini was unavailable" in j["analysis_notice"] and "overloaded" in j["analysis_notice"]
+    assert j["status"] == "paused" and j["clips"] == [] and "overloaded" in j["error"]
+    job_store.recover_interrupted_jobs()
+    assert job_store.load_job(job)["status"] == "paused"
+
+
+def test_paused_job_can_ask_gemini_again(gemini, job):
+    gemini_is_busy(gemini)
+    pipeline.run_pipeline(job)
+    gemini_is_busy(gemini, False)
+    prepare_retry(job)
+    pipeline.run_pipeline(job)
+    j = job_store.load_job(job)
+    assert (j["status"], j["analysis_method"], j["error"]) == ("completed", "gemini_youtube_multimodal", None)
+
+
+def test_paused_job_can_use_the_built_in_rules(gemini, job):
+    gemini_is_busy(gemini)
+    pipeline.run_pipeline(job)
+    asked = len(gemini.calls)
+    prepare_retry(job, built_in_rules=True)
+    pipeline.run_pipeline(job)
+    j = job_store.load_job(job)
+    assert (j["status"], j["analysis_method"]) == ("completed", "local_heatmap_transcript")
+    assert "built-in rules" in j["analysis_notice"] and len(gemini.calls) == asked
+
+
+def test_gemini_can_replace_the_clips_of_the_built_in_rules(gemini, job):
+    old = job_with_stand_in_clips(gemini, job)["clips"][0]
+    gemini_is_busy(gemini, False)
+    prepare_retry(job)
+    pipeline.run_pipeline(job)
+    j = job_store.load_job(job)
+    assert (j["status"], j["analysis_method"], j["analysis_notice"]) == ("completed", "gemini_youtube_multimodal", None)
+    assert [c["title"] for c in j["clips"]] == ["Better title"]
+    # same file name, so the address must differ or the browser keeps playing the old video
+    assert j["clips"][0]["video_url"] != old["video_url"] and j["clips"][0]["thumbnail_url"] != old["thumbnail_url"]
+    with pytest.raises(ConflictError):  # these are Gemini's own clips: nothing left to ask
+        prepare_retry(job)
+
+
+def test_clips_stay_when_gemini_is_still_busy(gemini, job):
+    before = job_with_stand_in_clips(gemini, job)["clips"]
+    prepare_retry(job)
+    pipeline.run_pipeline(job)
+    j = job_store.load_job(job)
+    assert j["status"] == "completed" and j["clips"] == before and "still" in j["analysis_notice"]
+    assert prepare_retry(job)["status"] == "queued"
+
+
+@pytest.mark.parametrize("change", [{"status": "approved"}, {"status": "scheduled"}, {"render_status": "rendering"},
+                                    {"published_posts": [{"channel_id": "x"}]}])
+def test_clips_in_use_are_never_replaced(gemini, job, change):
+    job_with_stand_in_clips(gemini, job)
+    job_store.update_job(job, lambda j: j["clips"][0].update(change))
+    with pytest.raises(ConflictError, match="approved or posted"):
+        prepare_retry(job)
+    # also when an earlier attempt to ask again failed halfway
+    job_store.update_job(job, lambda j: j.update(status="failed", ask_gemini_again=True))
+    with pytest.raises(ConflictError, match="approved or posted"):
+        prepare_retry(job)
 
 
 def test_job_fails_clearly_when_the_key_is_wrong(gemini, job):

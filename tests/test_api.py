@@ -105,6 +105,13 @@ def test_retry_only_for_failed_jobs(client):
     assert client.post("/api/jobs/failedjob/retry").status_code == 409
 
 
+def test_paused_job_continues_with_the_built_in_rules(client):
+    job_store.create_job({"job_id": "pausedjob", "status": "paused", "youtube_url": "https://youtu.be/j1pKDa1sHqI",
+                          "options": {}, "clips": []})
+    j = client.post("/api/jobs/pausedjob/retry?built_in_rules=true").json()
+    assert j["status"] == "queued" and j["use_built_in_rules"] is True
+
+
 def test_config_never_returns_secrets_and_can_clear(client):
     client.post("/api/config", json={"buffer_api_key": "supersecretbufferkey1234"})
     body = client.get("/api/config").text

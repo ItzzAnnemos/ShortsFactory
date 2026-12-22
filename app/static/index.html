@@ -90,6 +90,8 @@
           <div class="stack">
             <p id="videoSummary"></p>
             <p id="analysisNotice" class="note small hidden"></p>
+            <div id="askGemini" class="hidden"><button onclick="retryJob()" class="btn-secondary">Try Gemini again</button>
+              <p class="muted small">Your current clips stay until Gemini has found new ones.</p></div>
           </div>
         </div>
 
@@ -97,7 +99,9 @@
           <div class="between strong"><span id="progressStep">Starting</span><span id="progressPct" class="num">0%</span></div>
           <div class="progress"><div id="progressBar" style="width: 0"></div></div>
           <p id="progressError" class="note note-bad hidden" role="alert"></p>
-          <div><button id="retryBtn" onclick="retryJob()" class="btn-secondary hidden">Try again</button></div>
+          <p id="pausedNote" class="note hidden"></p>
+          <div class="row"><button id="retryBtn" onclick="retryJob()" class="btn-secondary hidden">Try again</button>
+            <button id="builtInBtn" onclick="retryJob(true)" class="btn-secondary hidden">Use the built-in rules</button></div>
         </div>
 
         <div id="resultsSection" class="stack hidden">

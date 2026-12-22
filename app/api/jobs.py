@@ -80,9 +80,9 @@ def create_job(req: CreateJobRequest, background_tasks: BackgroundTasks) -> Dict
 
 
 @router.post("/jobs/{job_id}/retry")
-def retry_job(job_id: str, background_tasks: BackgroundTasks) -> Dict[str, Any]:
+def retry_job(job_id: str, background_tasks: BackgroundTasks, built_in_rules: bool = False) -> Dict[str, Any]:
     _require_tools()
-    job = prepare_retry(job_id)
+    job = prepare_retry(job_id, built_in_rules)
     background_tasks.add_task(run_pipeline, job_id)
     return job
 

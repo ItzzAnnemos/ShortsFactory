@@ -167,15 +167,11 @@ def perform_rerender(job_id: str, clip_index: int) -> None:
         source_mp4, cues = load_source(job)
         render_job_clip(job_id, clip, source_mp4, cues)
         campaign = _campaign(job)
-        version = now_iso()
 
         def _done(j: Dict[str, Any]) -> None:
             c = job_store.get_clip(j, clip_index)
-            c["render_status"] = "ready"
-            c["render_error"] = None
+            job_store.mark_clip_rendered(c)
             c["quality_flags"] = clip_quality.detect_context_issues(c, cues)
-            base_video, base_thumb = c["video_url"].split("?")[0], c["thumbnail_url"].split("?")[0]
-            c["video_url"], c["thumbnail_url"] = f"{base_video}?v={version}", f"{base_thumb}?v={version}"
             _reevaluate(j, c, campaign)
         job_store.update_job(job_id, _done)
         discard_source(job["youtube_url"], source_mp4)

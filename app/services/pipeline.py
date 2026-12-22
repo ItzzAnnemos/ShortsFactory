@@ -179,7 +179,11 @@ def run_pipeline(job_id: str) -> None:
 
         # 3. Analysis (reused on retry)
         job = job_store.load_job(job_id)
-        if not job.get("analysis_result"):
+        if not job.get("analysis_result") or job.get("ask_gemini_again"):
+            notice = None
+            if job.get("use_built_in_rules"):
+                cfg = cfg.model_copy(update={"ai_provider": "heuristic"})
+                notice = "Gemini was unavailable, so the built-in rules picked these clips instead."
             _set(job_id, step=f"Analyzing video ({cfg.ai_provider}) for viral moments...", progress=48)
             kind = video_types.get(opts.get("video_type"))
             request = dict(
@@ -197,13 +201,13 @@ def run_pipeline(job_id: str) -> None:
                 kind=kind,
                 video_file=source_mp4 if uploads.is_upload(url) else None,
             )
-            notice = None
             try:
                 analysis, method = analyze_video(cfg=cfg, **request)
             except GeminiUnavailable as exc:
-                notice = ("Gemini was unavailable, so the built-in rules picked these clips instead. "
-                          f"Start a new job later to try Gemini again. ({redact_with_config(exc)[:250]})")
-                analysis, method = analyze_video(cfg=cfg.model_copy(update={"ai_provider": "heuristic"}), **request)
+                _wait_for_gemini(job_id, redact_with_config(exc)[:250])
+                if job["clips"]:
+                    discard_source(url, source_mp4)
+                return
             if method == "gemini_transcript_fallback" and meta["duration"] <= MAX_VIDEO_SECONDS:
                 notice = ("Gemini could not watch this video, so it only read what is said. "
                           "Moments without talking may be missed; a new job later may find better ones.")
@@ -232,7 +236,7 @@ def run_pipeline(job_id: str) -> None:
             for clip in clips:
                 clip["platform_captions"] = build_platform_captions(clip, campaign)
             _set(job_id, analysis_result={"method": method, "dropped": dropped}, analysis_method=method,
-                 analysis_warnings=dropped, analysis_notice=notice, video_summary=analysis.video_summary, clips=clips)
+                 analysis_warnings=dropped, analysis_notice=notice, video_summary=analysis.video_summary, clips=clips, ask_gemini_again=False)
             _mark_step(job_id, "analysis")
 
         # 4. Render (skips clips already rendered by a previous attempt)
@@ -265,11 +269,21 @@ def run_pipeline(job_id: str) -> None:
             pass
 
 
+def _wait_for_gemini(job_id: str, reason: str) -> None:
+    """Let the person decide what to do, or keep the clips they already have."""
+    def _fn(j: Dict[str, Any]) -> None:
+        if j["clips"]:
+            j.update(status="completed", step="Gemini is still unavailable.", progress=100, ask_gemini_again=False, use_built_in_rules=True,
+                     analysis_notice=f"Gemini is still unavailable, so these are the clips you already had. ({reason})")
+        else:
+            j.update(status="paused", step="Gemini is unavailable right now", error=reason)
+    job_store.update_job(job_id, _fn)
+
+
 def _mark_clip_rendered(job_id: str, idx: int, campaign: Optional[Dict[str, Any]], source_check: Optional[Dict[str, Any]]) -> None:
     def _fn(j: Dict[str, Any]) -> None:
         c = job_store.get_clip(j, idx)
-        c["render_status"] = "ready"
-        c["render_error"] = None
+        job_store.mark_clip_rendered(c)
         c.update(evaluate_compliance(c, campaign, source_check))
     job_store.update_job(job_id, _fn)
 

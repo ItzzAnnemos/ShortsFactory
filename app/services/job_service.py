@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app import job_store
 from app.errors import ConfirmationRequiredError, ConflictError, ValidationError
+from app.job_store import ClipStatus
 from app.services import uploads
 from app.services.campaign_service import CampaignService, campaign_snapshot, check_source, effective_job_options
 from app.timeutil import now_iso
@@ -82,10 +83,23 @@ def build_job(req: CreateJobRequest) -> Dict[str, Any]:
     }
 
 
-def prepare_retry(job_id: str) -> Dict[str, Any]:
+def _clips_in_use(job: Dict[str, Any]) -> bool:
+    return any(c["status"] not in (ClipStatus.GENERATED, ClipStatus.IN_REVIEW, ClipStatus.REJECTED)
+               or c["published_posts"] or c["render_status"] == "rendering" for c in job["clips"])
+
+
+def prepare_retry(job_id: str, built_in_rules: bool = False) -> Dict[str, Any]:
+    """Continue a job that failed, that waits because Gemini was busy, or whose clips came from the built-in rules."""
     def _fn(job: Dict[str, Any]) -> Dict[str, Any]:
-        if job.get("status") not in ("failed",):
-            raise ConflictError(f"Only failed jobs can be retried (job is {job.get('status')}).")
+        status = job.get("status")
+        if status == "paused":
+            job["use_built_in_rules"] = built_in_rules
+        elif status == "completed" and job.get("use_built_in_rules") and not built_in_rules:
+            job.update(ask_gemini_again=True, use_built_in_rules=False)
+        elif status != "failed":
+            raise ConflictError(f"This job cannot be retried (it is {status}).")
+        if job.get("ask_gemini_again") and _clips_in_use(job):
+            raise ConflictError("Some of these clips are approved or posted, so they are not replaced. Start a new job instead.")
         job.update(status="queued", step="Retrying from the last completed step...", progress=5, error=None)
         return job
     return job_store.update_job(job_id, _fn)
