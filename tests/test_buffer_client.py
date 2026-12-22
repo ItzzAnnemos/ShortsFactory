@@ -118,3 +118,18 @@ def test_fetch_post_tells_a_deleted_post_from_other_errors(http, message, missin
     with pytest.raises(RuntimeError) as err:
         asyncio.run(buffer_client.fetch_post("key", "p1"))
     assert (type(err.value).__name__ == "PostNotFoundError") is missing
+
+
+@pytest.mark.parametrize("mode, due_at, sent", [("shareNow", None, "shareNow"), ("addToQueue", None, "addToQueue"),
+                                                ("customScheduled", "2030-01-01T10:00:00Z", "customScheduled"),
+                                                ("customScheduled", None, "addToQueue")])
+def test_post_mode_reaches_buffer(monkeypatch, mode, due_at, sent):
+    seen = {}
+
+    async def graphql(api_key, query, variables=None):
+        seen.update(variables["input"])
+        return {"createPost": {"post": {"id": "p1"}}}
+
+    monkeypatch.setattr(buffer_client, "_buffer_graphql", graphql)
+    asyncio.run(buffer_client.create_buffer_post("key-1", "ch", "hi", asset_id="asset-1", mode=mode, due_at=due_at))
+    assert seen["mode"] == sent and seen.get("dueAt") == due_at

@@ -146,6 +146,15 @@ MIGRATIONS: List[Tuple[int, str]] = [
         ALTER TABLE campaigns ADD COLUMN budget_remaining_updated_at TEXT;
         """,
     ),
+    (
+        3,
+        """
+        -- Branding picture on every clip: {"image", "position", "size"} as JSON.
+        ALTER TABLE campaigns ADD COLUMN overlay TEXT;
+        -- Content pools: the campaign rules allow any video.
+        ALTER TABLE campaigns ADD COLUMN any_source INTEGER NOT NULL DEFAULT 0;
+        """,
+    ),
 ]
 
 

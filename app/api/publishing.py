@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
@@ -22,11 +22,13 @@ async def publish_clip(job_id: str, clip_index: int, req: PublishClipRequest) ->
 
 class PostEverywhere(BaseModel):
     acknowledge_warnings: bool = False
+    immediately: bool = False
+    channel_ids: Optional[List[str]] = None  # None means every channel that can be used
 
 
 @router.post("/jobs/{job_id}/clips/{clip_index}/post")
 async def post_everywhere(job_id: str, clip_index: int, req: PostEverywhere) -> Dict[str, Any]:
-    return await PublishingService().post_everywhere(job_id, clip_index, req.acknowledge_warnings)
+    return await PublishingService().post_everywhere(job_id, clip_index, req.acknowledge_warnings, req.immediately, req.channel_ids)
 
 
 @router.post("/jobs/{job_id}/clips/{clip_index}/deleted-in-buffer")

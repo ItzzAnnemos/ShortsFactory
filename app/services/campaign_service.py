@@ -8,6 +8,7 @@ from app.db import Database, get_db
 from app.errors import NotFoundError, ValidationError
 from app.models.campaign import CampaignCreate, CampaignUpdate
 from app.repositories.campaign_repository import CampaignRepository
+from app.services import branding
 from app.timeutil import now_iso
 from app.validation import source_key
 
@@ -16,6 +17,7 @@ SOURCE_MESSAGES = {
     "restricted": "Source is listed for this campaign but marked RESTRICTED. Check the campaign rules before clipping it.",
     "unverified": "Source is listed for this campaign but its permission is UNVERIFIED. It is not treated as approved.",
     "not_listed": "Source is NOT listed among this campaign's approved source videos. It is not treated as approved.",
+    "any_allowed": "This campaign allows any video.",
     "no_campaign": "No campaign selected; source authorization was not checked.",
 }
 
@@ -32,6 +34,7 @@ class CampaignService:
         values["status"] = values.get("status") or "draft"
         values["allowed_platforms"] = values.get("allowed_platforms") or []
         values["required_hashtags"] = values.get("required_hashtags") or []
+        values["any_source"] = bool(values.get("any_source"))
         _check_cross_field(values)
         now = now_iso()
         values.update(id=uuid.uuid4().hex[:12], created_at=now, updated_at=now,
@@ -45,6 +48,10 @@ class CampaignService:
         changes = req.model_dump(exclude_unset=True)
         if "sources" in changes:
             changes["sources"] = [s.model_dump() for s in (req.sources or [])]
+        if changes.get("overlay"):
+            changes["overlay"] = req.overlay.model_dump()  # with the defaults
+        if "any_source" in changes:
+            changes["any_source"] = bool(changes["any_source"])
         for key in ("allowed_platforms", "required_hashtags"):
             if key in changes and changes[key] is None:
                 changes[key] = []
@@ -90,6 +97,8 @@ def _check_cross_field(values: Dict[str, Any]) -> None:
     rem, budget = values.get("budget_remaining"), values.get("max_budget")
     if rem is not None and budget is not None and rem > budget:
         raise ValidationError("Remaining budget cannot exceed the maximum budget.")
+    if values.get("overlay") and not branding.path(values["overlay"]["image"]).exists():
+        raise ValidationError("The branding picture is no longer here. Add it again.")
 
 
 # ---- Source authorization ---------------------------------------------------------
@@ -97,17 +106,17 @@ def _check_cross_field(values: Dict[str, Any]) -> None:
 def check_source(campaign: Optional[Dict[str, Any]], url: str) -> Dict[str, Any]:
     """Classify a job's source URL against the campaign's source list.
 
-    Only an explicit 'authorized' entry counts as approved. Anything else
-    (restricted, unverified, not listed) must be acknowledged by the user.
+    Only an explicit 'authorized' entry counts as approved, or a video that is not listed when the
+    campaign allows any video. Anything else must be acknowledged by the user.
     """
     if not campaign:
         return {"status": "no_campaign", "approved": False, "message": SOURCE_MESSAGES["no_campaign"]}
     key = source_key(url)
     match = next((s for s in campaign.get("sources") or [] if source_key(s["url"]) == key), None)
-    status = match["permission"] if match else "not_listed"
+    status = match["permission"] if match else "any_allowed" if campaign.get("any_source") else "not_listed"
     return {
         "status": status,
-        "approved": status == "authorized",
+        "approved": status in ("authorized", "any_allowed"),
         "message": SOURCE_MESSAGES[status],
         "matched_source": match,
     }

@@ -19,7 +19,7 @@ class PublishTarget(BaseModel):
 
 class PublishClipRequest(BaseModel):
     targets: List[PublishTarget] = []
-    mode: str = Field(default="addToQueue", pattern="^(addToQueue|customScheduled)$")
+    mode: str = Field(default="addToQueue", pattern="^(addToQueue|customScheduled|shareNow)$")
     due_at: Optional[str] = None
     # Legacy (v1 UI) shape: one caption for all channels.
     channel_ids: List[str] = []

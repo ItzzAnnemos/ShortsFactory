@@ -11,6 +11,7 @@ import numpy as np
 
 from app.shorts import captions as cap
 from app.shorts import framing, sound, webcam
+from app.shorts.branding import Branding
 from app.shorts.framing import OUT_H, OUT_W, Rect, Shot
 from app.shorts.music import MOODS, music_loop
 from app.shorts.timeline import TimeMap
@@ -127,6 +128,7 @@ def render_short(
     edit: Optional[Dict[str, Any]] = None,
     music_folder: Optional[Path] = None,
     webcam_layout: bool = True,
+    overlay: Optional[Branding] = None,
 ) -> Dict[str, Any]:
     """Render source[start:end] as an edited vertical short. Returns facts about the result."""
     edit = edit or {}
@@ -177,6 +179,11 @@ def render_short(
     partial = output.with_suffix(".tmp.mp4")
     errors = output.with_suffix(".tmp.log")
     kinds: Dict[str, float] = {}
+
+    def place(shot: Shot, what: str, height: int) -> float:
+        y = text_y(shot, what, height)
+        return overlay.make_room(what, y, height) if overlay else y
+
     try:
         with errors.open("wb") as log:
             encoder = subprocess.Popen(
@@ -210,7 +217,7 @@ def render_short(
             for at, picture in emojis:
                 if at <= t < at + EMOJI_SECONDS:
                     age, left = t - at, at + EMOJI_SECONDS - t
-                    cap.blend(canvas, picture, OUT_W / 2, text_y(shot, "emoji", picture.shape[0]) - 14 * np.sin(age * 5),
+                    cap.blend(canvas, picture, OUT_W / 2, place(shot, "emoji", picture.shape[0]) - 14 * np.sin(age * 5),
                               cap.pop(age, 0.22, 0.3), min(1.0, left / 0.15))
             while card_no < len(cards) and t >= cards[card_no].end:
                 card_no += 1
@@ -219,10 +226,12 @@ def render_short(
                 key = (card_no, card.active(t))
                 if key not in drawn:
                     drawn = {key: cap.draw_card([w.text for w in card.words], key[1], emphasis)}
-                cap.blend(canvas, drawn[key], OUT_W / 2, text_y(shot, "caption", drawn[key].shape[0]), cap.pop(t - card.start))
+                cap.blend(canvas, drawn[key], OUT_W / 2, place(shot, "caption", drawn[key].shape[0]), cap.pop(t - card.start))
             if headline is not None and t < HEADLINE_SECONDS:
                 left = HEADLINE_SECONDS - t
-                cap.blend(canvas, headline, OUT_W / 2, text_y(shot, "headline", headline.shape[0]), cap.pop(t, 0.25, 0.85), min(1.0, left / 0.2))
+                cap.blend(canvas, headline, OUT_W / 2, place(shot, "headline", headline.shape[0]), cap.pop(t, 0.25, 0.85), min(1.0, left / 0.2))
+            if overlay:  # last, so nothing covers it
+                overlay.draw(canvas)
             if n == min(int(total * fps) - 1, int(fps)):
                 cv2.imwrite(str(thumbnail), canvas, [cv2.IMWRITE_JPEG_QUALITY, 88])
             encoder.stdin.write(canvas.data)

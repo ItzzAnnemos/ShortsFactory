@@ -154,7 +154,7 @@ async def create_buffer_post(
     due_at: Optional[str] = None,
     metadata: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Schedule or queue a video post to a Buffer channel via GraphQL createPost.
+    """Queue, schedule or immediately publish (mode "shareNow") a video post via GraphQL createPost.
 
     ``asset_id`` comes from ``upload_video_to_buffer``.
     ``metadata`` is Buffer's PostInputMetaData, e.g. {"youtube": {"title": ..., "categoryId": ...}}
@@ -166,7 +166,7 @@ async def create_buffer_post(
         "text": text,
         "channelId": channel_id,
         "schedulingType": "automatic",
-        "mode": "customScheduled" if scheduled else "addToQueue",
+        "mode": "customScheduled" if scheduled else "shareNow" if mode == "shareNow" else "addToQueue",
         "assets": [{"video": {"id": asset_id}}],
     }
     if scheduled:

@@ -263,6 +263,32 @@ def test_one_click_approves_and_posts_to_every_supported_channel(fake_buffer):
     assert all(r["ok"] for r in out["results"]) and [p["channel_id"] for p in fake_buffer.posts] == ["tt", "ig", "yt"]
     assert job_store.load_job("job000000001")["clips"][0]["status"] == "scheduled"
     assert all(r.get("duplicate") for r in post()["results"]) and len(fake_buffer.posts) == 3  # a second click sends nothing
+    assert {p["mode"] for p in fake_buffer.posts} == {"addToQueue"}
+
+
+def test_posts_go_to_the_queue_unless_asked_to_post_immediately(fake_buffer):
+    _setup(approve=False)
+    out = post(immediately=True)
+    assert {p["mode"] for p in fake_buffer.posts} == {"shareNow"}
+    assert all(r["publication"]["mode"] == "shareNow" and r["publication"]["status"] == "queued" for r in out["results"])
+    assert all(r.get("duplicate") for r in post(immediately=True)["results"]) and len(fake_buffer.posts) == 3
+
+
+@pytest.mark.parametrize("immediately", [False, True])
+def test_only_the_chosen_channels_are_used_and_the_rest_can_follow(fake_buffer, immediately):
+    _setup(approve=False)
+    post(channel_ids=["yt"], immediately=immediately)
+    assert [p["channel_id"] for p in fake_buffer.posts] == ["yt"]
+    assert all(r["ok"] for r in post(channel_ids=["tt"], immediately=immediately)["results"])
+    assert [p["channel_id"] for p in fake_buffer.posts] == ["yt", "tt"]
+
+
+@pytest.mark.parametrize("chosen", [["ig"], ["tt", "ig"], ["gone"], []])
+def test_a_channel_that_cannot_be_used_stops_the_post(fake_buffer, chosen):
+    _setup(campaign=make_campaign(allowed_platforms=["tiktok"]), approve=False)
+    with pytest.raises(ValidationError):
+        post(channel_ids=chosen, acknowledge_warnings=True)
+    assert fake_buffer.posts == [] and clip_status() == "generated"
 
 
 def test_one_click_respects_campaign_platforms(fake_buffer):

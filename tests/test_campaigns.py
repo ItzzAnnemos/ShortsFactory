@@ -1,11 +1,19 @@
 from __future__ import annotations
 
+import os
+
 import pydantic
 import pytest
 
+from app import job_store
 from app.errors import NotFoundError, ValidationError
 from app.models.campaign import CampaignCreate, CampaignUpdate
+from app.services import clip_review_service as review
 from app.services.campaign_service import CampaignService, check_source, effective_job_options
+from tests import test_api
+from tests.helpers import make_campaign, make_job
+
+client = test_api.client
 
 
 def make(svc, **kw):
@@ -94,3 +102,47 @@ def test_effective_job_options_apply_mandatory_duration():
     # Non-intersecting user range falls back to the campaign range.
     opts = effective_job_options(c, {"min_duration": 50, "max_duration": 90})
     assert (opts["min_duration"], opts["max_duration"]) == (30, 45)
+
+
+def test_campaign_can_allow_any_video_except_restricted_ones():
+    c = make_campaign(any_source=True, sources=[{"url": "https://youtu.be/PHSsdHu2Er0", "permission": "restricted"}])
+    assert check_source(c, "https://youtu.be/nxjdCLIBtZM")["approved"] is True
+    assert check_source(c, "file:0123456789ab")["approved"] is True
+    assert check_source(c, "https://youtu.be/PHSsdHu2Er0")["approved"] is False
+    assert check_source(make_campaign(sources=[]), "https://youtu.be/nxjdCLIBtZM")["approved"] is False
+
+
+def warning_codes():
+    return [w["code"] for w in job_store.load_job("job000000001")["clips"][0]["compliance_warnings"]]
+
+
+def test_changing_the_campaign_updates_clips_that_exist_already():
+    c = make_campaign(sources=[], min_duration=None)
+    make_job(campaign=c)
+    review.campaign_changed(c["id"])
+    job_store.update_job("job000000001", lambda j: j["source_check"].update(acknowledged=True))
+    assert "source_not_authorized" in warning_codes()
+    os.utime(job_store.job_path("job000000001"), (1_700_000_000, 1_700_000_000))
+    CampaignService().update(c["id"], CampaignUpdate(any_source=True, min_duration=45))
+    review.campaign_changed(c["id"])
+    assert "source_not_authorized" not in warning_codes() and "too_short" in warning_codes()
+    assert job_store.job_path("job000000001").stat().st_mtime == 1_700_000_000  # the list of videos is sorted by this
+    check = job_store.load_job("job000000001")["source_check"]
+    assert check["approved"] is True and check["acknowledged"] is True
+
+
+def test_campaign_change_leaves_other_jobs_alone():
+    c, other = make_campaign(sources=[]), make_campaign(name="Other")
+    make_job(campaign=c)
+    path = job_store.job_path("job000000001")
+    before = path.read_bytes()
+    review.campaign_changed(other["id"])
+    assert path.read_bytes() == before
+
+
+def test_saving_a_campaign_over_the_api_updates_its_clips(client):
+    c = make_campaign(sources=[])
+    make_job(campaign=c)
+    review.campaign_changed(c["id"])
+    assert client.put(f"/api/campaigns/{c['id']}", json={"any_source": True}).json()["any_source"] is True
+    assert "source_not_authorized" not in warning_codes()

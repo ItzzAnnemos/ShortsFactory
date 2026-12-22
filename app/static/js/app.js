@@ -176,7 +176,7 @@ function openJobView(title) {
   showJobView(true);
   document.getElementById('videoTitle').textContent = title;
   for (const id of ['videoSummary', 'analysisNotice', 'progressError']) document.getElementById(id).textContent = '';
-  for (const id of ['analysisNotice', 'jobCampaignBadge', 'jobSourceBadge', 'progressBox', 'progressError', 'pausedNote', 'retryBtn', 'builtInBtn', 'askGemini', 'resultsSection', 'skippedBox']) {
+  for (const id of ['analysisNotice', 'jobCampaignBadge', 'jobSourceBadge', 'progressBox', 'progressError', 'pausedNote', 'retryBtn', 'builtInBtn', 'askGemini', 'sourceNotice', 'resultsSection', 'skippedBox']) {
     document.getElementById(id).classList.add('hidden');
   }
 }

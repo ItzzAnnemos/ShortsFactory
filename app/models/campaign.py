@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -42,6 +42,17 @@ class CampaignSource(BaseModel):
         return v
 
 
+OverlayPosition = Literal["top", "top_left", "top_right", "bottom", "bottom_left", "bottom_right", "full"]
+OverlaySize = Literal["small", "medium", "large"]
+
+
+class CampaignOverlay(BaseModel):
+    image: str = Field(pattern=r"^[0-9a-f]{12}$")
+    position: OverlayPosition = "top"
+    size: OverlaySize = "medium"
+    shadow: bool = False
+
+
 def _normalize_hashtags(values: List[str]) -> List[str]:
     out: List[str] = []
     for raw in values:
@@ -71,6 +82,8 @@ class CampaignFields(BaseModel):
     required_hashtags: Optional[List[str]] = None
     required_caption_text: Optional[str] = Field(default=None, max_length=2000)
     required_branding: Optional[str] = Field(default=None, max_length=2000)
+    overlay: Optional[CampaignOverlay] = None
+    any_source: Optional[bool] = None
     content_restrictions: Optional[str] = Field(default=None, max_length=4000)
     max_submissions: Optional[int] = Field(default=None, ge=0, le=100000)
     submission_deadline_minutes: Optional[int] = Field(default=None, ge=1, le=60 * 24 * 30)

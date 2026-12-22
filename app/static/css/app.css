@@ -163,6 +163,8 @@ details:not(.fold) > summary:hover { color: var(--ink); }
 .clip-title { overflow-wrap: anywhere; min-width: 0; }
 .score { order: 1; color: var(--muted); font-weight: 400; letter-spacing: 0; }
 .clip-caption { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; color: var(--muted); }
+.clip-buttons { display: grid; gap: 8px; }
+.clip-buttons:empty { display: none; }
 .clip-post { margin-top: auto; padding-top: 4px; display: grid; gap: 8px; }
 .clip:has(.more[open]) { grid-column: 1 / -1; order: -1; scroll-margin-top: 20px; }  /* first, so it leaves no hole */
 .clip:has(.more[open]) .clip-caption { -webkit-line-clamp: unset; }
@@ -197,6 +199,8 @@ td .small { white-space: normal; }
 .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 32px; align-items: start; }
 .sub { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 20px; padding: 24px 0; border-width: 1px 0 0; border-radius: 0; }
 .sub img { width: 72px; aspect-ratio: 9 / 16; object-fit: cover; border-radius: 6px; }
+.overlay-edit { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px; align-items: start; }
+.overlay-edit img { border-radius: 8px; display: block; }
 .source-row { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 3fr) minmax(0, 3fr) auto; gap: 8px; }
 
 /* Dialog and messages */

@@ -6,6 +6,7 @@ from fastapi import APIRouter
 
 from app.models.campaign import CampaignCreate, CampaignUpdate
 from app.services.campaign_service import CampaignService, check_source
+from app.services.clip_review_service import campaign_changed
 from app.services.job_service import job_summaries
 
 router = APIRouter(prefix="/api/campaigns", tags=["campaigns"])
@@ -29,7 +30,9 @@ def get_campaign(campaign_id: str) -> Dict[str, Any]:
 
 @router.put("/{campaign_id}")
 def update_campaign(campaign_id: str, req: CampaignUpdate) -> Dict[str, Any]:
-    return CampaignService().update(campaign_id, req)
+    campaign = CampaignService().update(campaign_id, req)
+    campaign_changed(campaign_id)
+    return campaign
 
 
 @router.delete("/{campaign_id}")

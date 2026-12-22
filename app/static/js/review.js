@@ -4,7 +4,7 @@ let clipFilter = 'all';
 const rerenderWatchers = {};
 
 const CLIP_STATUS = {  // label and pill style; new clips need no label
-  generated: null, in_review: null, approved: ['Approved', ''], scheduled: ['In Buffer queue', 'pill-on'], published: ['Live', 'pill-on'],
+  generated: null, in_review: null, approved: ['Approved', ''], scheduled: ['Sent to Buffer', 'pill-on'], published: ['Live', 'pill-on'],
   submission_required: ['Submit it now', 'pill-warn'], submitted: ['Submitted', 'pill-on'], verified: ['Accepted by campaign', 'pill-on'],
   rejected: ['Rejected', 'pill-bad'], failed: ['Failed', 'pill-bad'],
 };
@@ -58,6 +58,12 @@ function renderResults(job) {
     sBadge.className = `pill ${sc.approved ? PERMISSION_STYLE.authorized : PERMISSION_STYLE.unverified}`;
     sBadge.textContent = sc.approved ? 'Video approved by campaign' : `Video ${sc.status.replace('_', ' ')}`;
     sBadge.title = sc.message;
+  }
+  const sourceNotice = document.getElementById('sourceNotice');  // once for the video, instead of on every clip
+  sourceNotice.classList.toggle('hidden', !showSrc || sc.approved);
+  if (showSrc) {
+    sourceNotice.innerHTML = `${sc.status === 'not_listed' ? 'This video is not on the approved list of this campaign, so its clips may be rejected. Check the campaign rules.' : escapeHtml(sc.message)}
+      <button class="linkish" onclick="openCampaignEditor('${escapeHtml(job.campaign_id)}')">Edit campaign</button>`;
   }
   const notice = document.getElementById('analysisNotice');
   notice.classList.toggle('hidden', !job.analysis_notice);
@@ -126,7 +132,7 @@ function clipCardHtml(job, clip, idx) {
   const s = clip.scores || {};
   const captions = clip.platform_captions || {};
   const warnings = clip.compliance_warnings || [];
-  const serious = warnings.filter(w => w.severity === 'high');
+  const serious = warnings.filter(w => w.severity === 'high' && w.code !== 'source_not_authorized');  // that one is shown above the clips
   const rendering = clip.render_status === 'rendering';
   const locked = !['generated', 'in_review', 'approved', 'rejected', 'failed'].includes(clip.status);
   const off = locked ? 'disabled' : '';
@@ -223,17 +229,62 @@ function postChannels(job) {  // where the Post button sends a clip
   return bufferChannels.filter(c => c.supported && (!allowed.length || allowed.includes(c.platform)));
 }
 
+const SENT = ['scheduled', 'published', 'submission_required', 'submitted', 'verified'];
+
 function postButtonHtml(job, clip, idx) {
-  if (['scheduled', 'published', 'submission_required', 'submitted', 'verified'].includes(clip.status)) return '';
+  if (SENT.includes(clip.status)) return `<div id="postMore-${idx}" class="clip-buttons"></div>`;  // see offerOtherChannels
   if (!bufferChannels.length) return '<p class="small"><button class="linkish" onclick="openSettings()">Connect Buffer</button> to post from here.</p>';
-  const names = [...new Set(postChannels(job).map(c => PLATFORM_NAMES[c.platform]))];
-  if (!names.length) return '<p class="small"><span class="warn">None of your Buffer channels can be used for this campaign.</span></p>';
-  return `<button id="postBtn-${idx}" onclick="confirmPost(${idx}, postChannels(currentJob), 'postClip(${idx})')" class="btn-primary btn-big" ${clip.render_status === 'ready' ? '' : 'disabled'}>Post</button>
-    <p class="small muted">To ${names.join(', ')}</p>`;
+  const channels = postChannels(job);
+  if (!channels.length) return '<p class="small"><span class="warn">None of your Buffer channels can be used for this campaign.</span></p>';
+  return postButtons(idx, channels, clip.render_status === 'ready');
 }
 
-/* Nothing is sent until this dialog is confirmed; Cancel has the focus. `send` is the call to make then. */
-function confirmPost(idx, channels, send, dueAt = null) {
+function postButtons(idx, channels, ready) {
+  const off = ready ? '' : 'disabled';
+  return `<button id="postBtn-${idx}" onclick="choosePost(${idx}, false)" class="btn-primary btn-big" ${off}>Post</button>
+    <button id="postNowBtn-${idx}" onclick="choosePost(${idx}, true)" class="btn-secondary btn-big" ${off}>Post immediately</button>
+    <p class="small muted">To ${[...new Set(channels.map(c => PLATFORM_NAMES[c.platform]))].join(', ')}</p>`;
+}
+
+/* A clip that went to some channels can still go to the others. */
+const channelsInUse = {};  // job and clip -> channels that already have it
+
+function offerOtherChannels(idx, publications) {
+  channelsInUse[`${currentJobId}-${idx}`] = publications.filter(p => p.status !== 'failed').map(p => p.channel_id);
+  const el = document.getElementById(`postMore-${idx}`);
+  const left = openChannels(idx);
+  if (el) el.innerHTML = left.length ? postButtons(idx, left, currentJob.clips[idx].render_status === 'ready') : '';
+}
+
+function openChannels(idx) {
+  return postChannels(currentJob).filter(c => !(channelsInUse[`${currentJobId}-${idx}`] || []).includes(c.id));
+}
+
+/* Nothing is sent until these dialogs are confirmed; Cancel has the focus. */
+function choosePost(idx, immediately) {
+  const boxes = openChannels(idx).map(c => `<label class="check"><input type="checkbox" name="postTo" value="${escapeHtml(c.id)}" checked onchange="countPostChannels(${immediately})" />
+      <span>${PLATFORM_NAMES[c.platform]}: ${escapeHtml(c.displayName || c.name)}</span></label>`).join('');
+  openModal(immediately ? 'Post this clip immediately?' : 'Post this clip?', `<div class="stack">
+      <p class="strong">${escapeHtml(currentJob.clips[idx].title)}</p>
+      <div class="stack" style="gap: 8px" role="group" aria-label="Channels">${boxes}</div>
+      <p class="${immediately ? '' : 'muted'}">${immediately ? '<b>It goes live right away</b>, and it can no longer be stopped in Buffer.'
+    : 'It goes into your Buffer queue and will be published at the next free time on each account, without asking again.'}</p></div>`,
+  '<button onclick="closeModal()" class="btn-secondary">Cancel</button><button id="postChosen" class="btn-primary"></button>');
+  document.getElementById('postChosen').onclick = () => { const ids = chosenChannels(); closeModal(); postClip(idx, immediately, ids); };
+  countPostChannels(immediately);
+}
+
+function chosenChannels() {
+  return [...document.querySelectorAll('input[name="postTo"]:checked')].map(el => el.value);
+}
+
+function countPostChannels(immediately) {
+  const n = chosenChannels().length, btn = document.getElementById('postChosen');
+  btn.disabled = !n;
+  btn.textContent = n ? `Post to ${n} account${n === 1 ? '' : 's'}${immediately ? ' now' : ''}` : 'Choose a channel';
+}
+
+function confirmPost(idx, channels, send, dueAt) {
   openModal('Post this clip?', `<div class="stack">
       <p class="strong">${escapeHtml(currentJob.clips[idx].title)}</p>
       <ul class="stack" style="gap: 4px">${channels.map(c => `<li>${PLATFORM_NAMES[c.platform]}: ${escapeHtml(c.displayName || c.name)}</li>`).join('')}</ul>
@@ -241,24 +292,26 @@ function confirmPost(idx, channels, send, dueAt = null) {
     `<button onclick="closeModal()" class="btn-secondary">Cancel</button><button onclick="closeModal(); ${send}" class="btn-primary">Post to ${channels.length} account${channels.length === 1 ? '' : 's'}</button>`);
 }
 
-async function postClip(idx, acknowledge = false) {
-  const btn = document.getElementById(`postBtn-${idx}`);
+async function postClip(idx, immediately, channelIds, acknowledge = false) {
+  const buttons = ['postBtn', 'postNowBtn'].map(id => document.getElementById(`${id}-${idx}`));
   const status = document.getElementById(`postStatus-${idx}`);
-  btn.disabled = true;
-  status.innerHTML = '<b>Uploading and adding to your Buffer queue</b>';
+  buttons.forEach(b => { b.disabled = true; });
+  status.innerHTML = `<b>${immediately ? 'Uploading and posting' : 'Uploading and adding to your Buffer queue'}</b>`;
   try {
-    const data = await api(`/api/jobs/${currentJobId}/clips/${idx}/post`, { method: 'POST', body: { acknowledge_warnings: acknowledge } });
+    const data = await api(`/api/jobs/${currentJobId}/clips/${idx}/post`, { method: 'POST',
+      body: { acknowledge_warnings: acknowledge, immediately, channel_ids: channelIds } });
     const failed = data.results.filter(r => !r.ok && !r.duplicate);
     await reloadJobCard(idx);
     document.getElementById(`postStatus-${idx}`).innerHTML = failed.map(r => `<div class="bad">${escapeHtml(r.channel_name || r.channel_id)}: ${escapeHtml(r.error)}</div>`).join('');
-    if (!failed.length) toast('Added to your Buffer queue', 'ok');
+    if (!failed.length) toast(immediately ? 'Buffer is publishing it now' : 'Added to your Buffer queue', 'ok');
     refreshBadges();
   } catch (err) {
-    btn.disabled = false;
+    buttons.forEach(b => { b.disabled = false; });
     status.innerHTML = '';
     if (err.body && err.body.confirmation_required === 'compliance_warnings') {
       openModal('Post despite serious warnings?', `<p>${escapeHtml(err.message)}</p>`,
-        `<button onclick="closeModal()" class="btn-secondary">Cancel</button><button onclick="closeModal(); postClip(${idx}, true)" class="btn-danger">Post anyway</button>`);
+        '<button onclick="closeModal()" class="btn-secondary">Cancel</button><button id="postAnyway" class="btn-danger">Post anyway</button>');
+      document.getElementById('postAnyway').onclick = () => { closeModal(); postClip(idx, immediately, channelIds, true); };
       return;
     }
     status.innerHTML = `<span class="bad">${escapeHtml(err.message)}</span>`;
@@ -408,12 +461,15 @@ async function publishClip(idx, confirmed = false) {
 async function loadPublications(idx) {
   const el = document.getElementById(`pubList-${idx}`);
   if (!el) return;
-  const data = await api(`/api/publishing?job_id=${currentJobId}&clip_index=${idx}`).catch(() => ({ publications: [] }));
+  const jobId = currentJobId;
+  const data = await api(`/api/publishing?job_id=${jobId}&clip_index=${idx}`).catch(() => null);
+  if (!data || jobId !== currentJobId) return;
   autoCheckPublications(data.publications, idx);
+  offerOtherChannels(idx, data.publications);
   el.innerHTML = data.publications.map(p => `
     <div class="pub">
-      <div class="between"><b>${escapeHtml(PLATFORM_NAMES[p.platform] || p.platform)}</b>${p.buffer_status === 'deleted' ? '<span class="pill">Deleted in Buffer</span>' : `<span class="pill ${PUB_STATUS_STYLE[p.status] || ''}">${escapeHtml(p.status)}</span>`}</div>
-      ${p.scheduled_at && !p.published_at && p.status !== 'failed' ? `<div class="muted">Planned for ${fmtTime(p.scheduled_at)}</div>` : ''}
+      <div class="between"><b>${escapeHtml(PLATFORM_NAMES[p.platform] || p.platform)}</b>${p.buffer_status === 'deleted' ? '<span class="pill">Deleted in Buffer</span>' : `<span class="pill ${PUB_STATUS_STYLE[p.status] || ''}">${p.mode === 'shareNow' && p.status === 'queued' ? 'publishing now' : escapeHtml(p.status)}</span>`}</div>
+      ${p.mode !== 'shareNow' && p.scheduled_at && !p.published_at && p.status !== 'failed' ? `<div class="muted">Planned for ${fmtTime(p.scheduled_at)}</div>` : ''}
       ${p.published_at ? `<div class="muted">Live since ${fmtTime(p.published_at)}</div>` : ''}
       ${p.published_url ? `<div><a href="${escapeHtml(p.published_url)}" target="_blank" rel="noopener">See the post</a></div>` : ''}
       ${p.error ? `<div class="bad">${escapeHtml(p.error)}</div>` : ''}
@@ -442,7 +498,22 @@ const autoChecked = new Set();
 /* Once a queued post's time has passed, ask Buffer by ourselves whether it went live. */
 function autoCheckPublications(publications, idx) {
   const due = publications.filter(p => ['queued', 'scheduled'].includes(p.status) && p.scheduled_at && new Date(p.scheduled_at) < new Date() && !autoChecked.has(p.id));
-  due.forEach(p => { autoChecked.add(p.id); refreshPublication(p.id, idx); });
+  due.filter(p => p.mode !== 'shareNow').forEach(p => { autoChecked.add(p.id); refreshPublication(p.id, idx); });
+  publications.filter(p => p.mode === 'shareNow' && p.status === 'queued' && !autoChecked.has(p.id))
+    .forEach(p => { autoChecked.add(p.id); followPublication(p.id, idx, currentJobId); });
+}
+
+/* A post that goes out immediately: ask Buffer quietly every 20 seconds, for 5 minutes, until it is live or has failed. */
+async function followPublication(id, idx, jobId) {
+  for (let i = 0; i < 15; i++) {
+    await new Promise(done => setTimeout(done, 20000));
+    const r = await api(`/api/publishing/${id}/refresh`, { method: 'POST' }).catch(() => null);
+    if (!r || r.status === 'queued') continue;
+    if (r.status === 'published') toast(`Live on ${PLATFORM_NAMES[r.platform] || r.platform}`, 'ok');
+    if (jobId === currentJobId) await reloadJobCard(idx);
+    refreshBadges();
+    return;
+  }
 }
 
 async function refreshPublication(id, idx) {

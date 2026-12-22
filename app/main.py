@@ -11,6 +11,7 @@ from pydantic import BaseModel
 
 from app import config, job_store
 from app.api import analytics as analytics_api
+from app.api import branding as branding_api
 from app.api import campaigns as campaigns_api
 from app.api import jobs as jobs_api
 from app.api import publishing as publishing_api
@@ -150,6 +151,7 @@ async def list_buffer_channels() -> Dict[str, Any]:
 
 
 app.include_router(campaigns_api.router)
+app.include_router(branding_api.router)
 app.include_router(jobs_api.router)
 app.include_router(publishing_api.router)
 app.include_router(submissions_api.router)

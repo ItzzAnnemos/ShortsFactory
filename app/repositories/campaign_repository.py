@@ -13,7 +13,7 @@ COLUMNS = (
     "required_branding", "content_restrictions", "max_submissions", "submission_deadline_minutes",
     "cpm", "max_budget", "fee_percentage", "description", "niche", "target_audience",
     "preferred_style", "required_hook", "notes", "created_at", "updated_at", "archived_at",
-    "budget_remaining", "budget_remaining_updated_at",
+    "budget_remaining", "budget_remaining_updated_at", "overlay", "any_source",
 )
 
 
@@ -21,6 +21,8 @@ def _row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
     d = dict(row)
     for col in JSON_COLUMNS:
         d[col] = json.loads(d.get(col) or "[]")
+    d["overlay"] = json.loads(d["overlay"]) if d["overlay"] else None
+    d["any_source"] = bool(d["any_source"])
     return d
 
 
@@ -29,7 +31,7 @@ def _to_db(values: Dict[str, Any]) -> Dict[str, Any]:
     for k, v in values.items():
         if k not in COLUMNS:
             continue
-        out[k] = json.dumps(v if v is not None else []) if k in JSON_COLUMNS else v
+        out[k] = json.dumps(v if v is not None else []) if k in JSON_COLUMNS else json.dumps(v) if k == "overlay" and v else v
     return out
 
 

@@ -170,8 +170,9 @@ class PublishingService:
             self._notify_scheduled(job_id, clip, succeeded)
         return {"results": results}
 
-    async def post_everywhere(self, job_id: str, clip_index: int, acknowledge_warnings: bool = False) -> Dict[str, Any]:
-        """One click: approve the clip and queue it on every connected channel its campaign allows."""
+    async def post_everywhere(self, job_id: str, clip_index: int, acknowledge_warnings: bool = False,
+                              immediately: bool = False, channel_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+        """One click: approve the clip and queue it (or publish it right away) on the chosen channels, or on every connected one its campaign allows."""
         cfg = load_config()
         if not cfg.buffer_api_key:
             raise ValidationError("Add your Buffer API key in Settings to post.")
@@ -185,9 +186,13 @@ class PublishingService:
         targets = [PublishTarget(channel_id=ch["id"]) for ch in channels if ch["supported"] and (not allowed or ch["platform"] in allowed)]
         if not targets:
             raise ValidationError("No connected Buffer channel can be used for this clip.")
+        if channel_ids is not None:
+            if not channel_ids or set(channel_ids) - {t.channel_id for t in targets}:
+                raise ValidationError("Choose at least one channel." if not channel_ids else "One of the chosen channels cannot be used for this clip.")
+            targets = [t for t in targets if t.channel_id in channel_ids]
         if clip["status"] not in ClipStatus.PUBLISHABLE:
             approve_clip(job_id, clip_index, ReviewDecision(note="Posted with one click", acknowledge_warnings=acknowledge_warnings))
-        return await self.publish(job_id, clip_index, PublishClipRequest(targets=targets))
+        return await self.publish(job_id, clip_index, PublishClipRequest(targets=targets, mode="shareNow" if immediately else "addToQueue"))
 
     async def _ensure_asset(self, job_id: str, clip_index: int, clip: Dict[str, Any], clip_path,
                             api_key: str, org_id: str, items: List[Dict[str, Any]]) -> Optional[str]:

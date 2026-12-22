@@ -1,6 +1,7 @@
 """Clip review: edit, approve/reject, re-render, regenerate captions, lifecycle status."""
 from __future__ import annotations
 
+import os
 from typing import Any, Dict, Optional
 
 from pydantic import BaseModel, Field
@@ -9,7 +10,7 @@ from app import job_store
 from app.errors import ConfirmationRequiredError, ConflictError, ValidationError
 from app.job_store import ClipStatus
 from app.services import clip_quality
-from app.services.campaign_service import CampaignService
+from app.services.campaign_service import CampaignService, check_source
 from app.services.caption_service import build_platform_captions, sanitize_platform_captions
 from app.services.compliance import evaluate_compliance
 from app.timeutil import now_iso
@@ -52,6 +53,26 @@ def _history(clip: Dict[str, Any], action: str, to_status: str, note: str = "") 
 
 def _reevaluate(job: Dict[str, Any], clip: Dict[str, Any], campaign: Optional[Dict[str, Any]]) -> None:
     clip.update(evaluate_compliance(clip, campaign, job.get("source_check")))
+
+
+def campaign_changed(campaign_id: str) -> None:
+    """Check the clips a campaign already has against its new requirements."""
+    campaign = CampaignService().get(campaign_id)
+
+    def _fn(job: Dict[str, Any]) -> None:
+        check = check_source(campaign, job["youtube_url"])
+        acknowledged = bool((job.get("source_check") or {}).get("acknowledged"))
+        job["source_check"] = {**check, "acknowledged": acknowledged}
+        for clip in job["clips"]:
+            _reevaluate(job, clip, campaign)
+
+    for job in list(job_store.iter_jobs()):
+        if job.get("campaign_id") == campaign_id:
+            with job_store.job_lock(job["job_id"]):
+                path = job_store.job_path(job["job_id"])
+                changed_at = path.stat().st_mtime
+                job_store.update_job(job["job_id"], _fn)
+                os.utime(path, (changed_at, changed_at))  # keeps its place in the list of videos
 
 
 def update_clip(job_id: str, clip_index: int, req: ClipUpdate) -> Dict[str, Any]:

@@ -12,14 +12,14 @@ from __future__ import annotations
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Tuple
 
 from app import config, job_store, video_types
 from app.analyzer import analyze_video
 from app.config import load_config
 from app.gemini_analyzer import MAX_VIDEO_SECONDS, GeminiUnavailable, plain_reason
 from app.job_store import ClipStatus
-from app.services import clip_quality, uploads
+from app.services import branding, clip_quality, uploads
 from app.services.campaign_service import CampaignService, analysis_context
 from app.services.caption_service import build_platform_captions
 from app.services.compliance import evaluate_compliance
@@ -95,7 +95,8 @@ def render_job_clip(job_id: str, clip: Dict[str, Any], source_mp4: Path, cues: L
     out_dir = config.CLIPS_DIR / job_id
     out_dir.mkdir(parents=True, exist_ok=True)
     name = f"clip_{clip['index'] + 1}"
-    chosen = (job_store.load_job(job_id).get("options") or {}).get("video_type")
+    job = job_store.load_job(job_id)
+    chosen = (job.get("options") or {}).get("video_type")
     render_short(
         source_mp4, clip["start_seconds"], clip["end_seconds"], out_dir / f"{name}.mp4", out_dir / f"{name}.jpg", cues,
         framing_mode=clip.get("framing") or "crop",
@@ -105,6 +106,7 @@ def render_job_clip(job_id: str, clip: Dict[str, Any], source_mp4: Path, cues: L
         music_folder=config.DATA_DIR / "music",
         # Jobs from before types existed may be streams, so there the webcam is still searched for.
         webcam_layout=video_types.get(chosen).webcam_layout if chosen else True,
+        overlay=branding.for_campaign(CampaignService().find(job.get("campaign_id"))),
     )
 
 
@@ -250,7 +252,7 @@ def run_pipeline(job_id: str) -> None:
             renders = {pool.submit(render_job_clip, job_id, c, source_mp4, cues): c for c in waiting}
             for done_render in as_completed(renders):
                 done_render.result()
-                _mark_clip_rendered(job_id, renders[done_render]["index"], campaign, job.get("source_check"))
+                _mark_clip_rendered(job_id, renders[done_render]["index"])
                 finished += 1
                 _set(job_id, step=f"Edited {finished} of {total} shorts...", progress=55 + int(finished / total * 40))
 
@@ -280,11 +282,12 @@ def _wait_for_gemini(job_id: str, reason: str) -> None:
     job_store.update_job(job_id, _fn)
 
 
-def _mark_clip_rendered(job_id: str, idx: int, campaign: Optional[Dict[str, Any]], source_check: Optional[Dict[str, Any]]) -> None:
+def _mark_clip_rendered(job_id: str, idx: int) -> None:
     def _fn(j: Dict[str, Any]) -> None:
+        campaign = CampaignService().find(j.get("campaign_id"))  # it may have changed meanwhile
         c = job_store.get_clip(j, idx)
         job_store.mark_clip_rendered(c)
-        c.update(evaluate_compliance(c, campaign, source_check))
+        c.update(evaluate_compliance(c, campaign, j.get("source_check")))
     job_store.update_job(job_id, _fn)
 
 
